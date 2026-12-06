@@ -1,4 +1,4 @@
-﻿# ClipBeam
+# ClipBeam
 
 <img src="docs/assets/clipbeam-icon.jpg" alt="ClipBeam app icon" width="84" height="84">
 
@@ -28,7 +28,7 @@ The Lite build uses public, non-live MP4 streams with a preference for H.264 up 
 
 ## Install ClipBeam 0.2.1 Lite
 
-[Download ClipBeam-0.2.1-lite.apk](ClipBeam-0.2.1-lite.apk) for an arm64 phone running Android 8.0 or later. Open the APK on the phone and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
+[Download ClipBeam-0.2.1-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.2.1-lite/ClipBeam-0.2.1-lite.apk) for an arm64 phone running Android 8.0 or later. Open the APK on the phone and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
 
 ```powershell
 adb install -r .\ClipBeam-0.2.1-lite.apk
