@@ -1,0 +1,9 @@
+# Gradle and Android Studio
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# Android packages are distributed through GitHub Releases.
+*.apk
