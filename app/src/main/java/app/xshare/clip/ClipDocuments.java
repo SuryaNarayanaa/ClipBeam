@@ -29,7 +29,7 @@ public final class ClipDocuments extends DocumentsProvider {
         File dir = new File(context.getCacheDir(), DIR);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("No staging directory");
         File temp = File.createTempFile("staging-", ".tmp", dir);
-        String label = String.format(Locale.ROOT, "X-clip-%d-%s.mp4",
+        String label = String.format(Locale.ROOT, "ClipBeam-clip-%d-%s.mp4",
                 System.currentTimeMillis(), UUID.randomUUID().toString().substring(0, 8));
         File output = new File(dir, label);
         try {

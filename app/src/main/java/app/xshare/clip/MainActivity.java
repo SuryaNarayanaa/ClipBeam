@@ -22,6 +22,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -40,6 +41,7 @@ import com.yausername.youtubedl_android.YoutubeDL;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 import java.io.File;
 import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -54,6 +56,11 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final long MAX_AGE = 60 * 60 * 1000L;
     private static final long MAX_BYTES = 64 * 1024 * 1024L;
+    private static final String MP4_FORMAT = "b[ext=mp4][protocol=https][vcodec^=avc][height<=720]"
+            + "/b[ext=mp4][protocol=https][height<=720]/b[ext=mp4][protocol=https]";
+    private static final String VIDEO_ONLY_FORMAT = "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)'][height<=720]"
+            + "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)']";
+    private static final String REDDIT_AUDIO_FORMAT = ",ba[ext=m4a][protocol=https][acodec^=mp4a]";
     private static final String PREFS = "clipbeam_prefs";
     private static final String KEY_USE_DEFAULT = "use_default_app";
     private static final String KEY_DEFAULT_PKG = "default_app_pkg";
@@ -163,7 +170,7 @@ public final class MainActivity extends Activity {
 
         // Pill URL input
         url = new EditText(this);
-        url.setHint("Paste an X post link");
+        url.setHint("Paste a public video link");
         url.setHintTextColor(INK_MUTED);
         url.setTextColor(INK_PRIMARY);
         url.setTextSize(15);
@@ -456,7 +463,7 @@ public final class MainActivity extends Activity {
             url.setText(canonical);
             prepare(canonical, true);
         } else {
-            showStatus("Share a public X post, not a profile or short link.");
+            showStatus("Share a public video from X, Instagram, Reddit, or Pinterest.");
         }
     }
 
@@ -464,7 +471,7 @@ public final class MainActivity extends Activity {
         if (busy) return;
         String post = PostLink.canonicalize(text);
         if (post == null) {
-            showStatus("Paste a full x.com or twitter.com post link.");
+            showStatus("Paste a public video link from X, Instagram, Reddit, or Pinterest.");
             return;
         }
         autoSendOnReady = autoSend;
@@ -481,10 +488,14 @@ public final class MainActivity extends Activity {
     private void download(String post) {
         File batch = new File(cache, UUID.randomUUID().toString());
         try {
+            URI link = ClipSource.resolve(URI.create(post));
+            String host = link.getHost();
+            boolean reddit = host.equals("www.reddit.com") || host.equals("v.redd.it");
+            URI source = reddit ? ClipSource.redditManifest(link) : link;
             if (!batch.mkdirs()) throw new IOException("Could not create cache directory");
             YoutubeDL engine = YoutubeDL.getInstance();
             engine.init(getApplicationContext());
-            YoutubeDLRequest request = new YoutubeDLRequest(post);
+            YoutubeDLRequest request = new YoutubeDLRequest(source.toString());
             request.addOption("--ignore-config");
             request.addOption("--no-js-runtimes");
             request.addOption("--fixup", "never");
@@ -496,8 +507,11 @@ public final class MainActivity extends Activity {
             request.addOption("--max-downloads", "4");
             request.addOption("--max-filesize", "64M");
             request.addOption("--match-filter", "!is_live");
-            request.addOption("-f", "b[ext=mp4][protocol=https][vcodec^=avc][height<=720]/b[ext=mp4][protocol=https][height<=720]/b[ext=mp4][protocol=https]");
-            request.addOption("-o", new File(batch, "clip-%(autonumber)02d.%(ext)s").getAbsolutePath());
+            String format = host.equals("x.com") ? MP4_FORMAT : MP4_FORMAT + VIDEO_ONLY_FORMAT;
+            if (reddit) format += REDDIT_AUDIO_FORMAT;
+            request.addOption("-f", format);
+            String filename = reddit ? "clip-01.%(ext)s" : "clip-%(autonumber)02d.%(ext)s";
+            request.addOption("-o", new File(batch, filename).getAbsolutePath());
             try {
                 engine.execute(request, null, null);
             } catch (Exception error) {
@@ -505,9 +519,11 @@ public final class MainActivity extends Activity {
             }
             File[] files = clips(batch);
             if (files.length == 0) throw new IOException("No compatible videos");
+            File redditAudio = new File(batch, "clip-01.m4a");
+            File audio = reddit && redditAudio.isFile() ? redditAudio : null;
             ShareReady[] prepared = new ShareReady[files.length];
             for (int i = 0; i < files.length; i++) {
-                File normalized = ShareMp4.normalize(getApplicationContext(), files[i]);
+                File normalized = ShareMp4.normalize(files[i], audio, MAX_BYTES);
                 File target = normalized != null ? normalized : files[i];
                 prepared[i] = new ShareReady(files[i], normalized, extractThumb(target), describeClip(target));
             }
@@ -518,11 +534,12 @@ public final class MainActivity extends Activity {
                 else IO.execute(() -> erase(batch));
             });
         } catch (Exception | LinkageError error) {
+            Log.w("ClipBeam", "Clip preparation failed (" + error.getClass().getSimpleName() + ")");
             erase(batch);
             runOnUiThread(() -> {
                 if (!gone) {
                     idle();
-                    showStatus("Couldn’t prepare this clip. Make sure the post is public and has a video or GIF.");
+                    showStatus("Couldn’t prepare this clip. Try a public video post or a different link to the same post.");
                 }
             });
         }

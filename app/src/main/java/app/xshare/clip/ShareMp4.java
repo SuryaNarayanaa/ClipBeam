@@ -1,13 +1,15 @@
 package app.xshare.clip;
 
-import android.content.Context;
+import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaMuxer;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
@@ -19,17 +21,22 @@ final class ShareMp4 {
 
     // Repair malformed MP4 boxes (notably Twitter-vork's ctts flags=1 header that Android's
     // Stagefright MPEG4Extractor rejects with ERROR_MALFORMED) and verify Android can parse it.
-    static File normalize(Context ctx, File input) {
+    static File normalize(File input, File audio, long maxBytes) {
         File output = new File(input.getParentFile(), "ready-" + input.getName());
         boolean ok = false;
         try {
-            Files.copy(input.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (audio == null) {
+                Files.copy(input.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                if (input.length() + audio.length() > maxBytes) return null;
+                joinTracks(input, audio, output);
+            }
             repairMp4(output);
             if (!isAndroidReadableVideo(output)) {
                 Log.w(TAG, "Repaired MP4 is not readable by Android MediaExtractor: " + output.getName());
                 return null;
             }
-            ok = output.length() > 0;
+            ok = output.length() > 0 && output.length() <= maxBytes;
             return ok ? output : null;
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "Failed to normalize " + input.getName(), error);
@@ -37,6 +44,64 @@ final class ShareMp4 {
         } finally {
             if (!ok) output.delete();
         }
+    }
+
+    private static void joinTracks(File videoFile, File audioFile, File output) throws IOException {
+        MediaExtractor video = new MediaExtractor();
+        MediaExtractor audio = new MediaExtractor();
+        try {
+            video.setDataSource(videoFile.getAbsolutePath());
+            audio.setDataSource(audioFile.getAbsolutePath());
+            int videoTrack = findTrack(video, "video/");
+            int audioTrack = findTrack(audio, "audio/");
+            if (videoTrack < 0 || audioTrack < 0) throw new IOException("Missing Reddit video or audio track");
+            video.selectTrack(videoTrack);
+            audio.selectTrack(audioTrack);
+
+            MediaMuxer muxer = new MediaMuxer(output.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            try {
+                MediaFormat videoFormat = video.getTrackFormat(videoTrack);
+                int outVideo = muxer.addTrack(videoFormat);
+                int outAudio = muxer.addTrack(audio.getTrackFormat(audioTrack));
+                if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
+                    muxer.setOrientationHint(videoFormat.getInteger(MediaFormat.KEY_ROTATION));
+                }
+                muxer.start();
+                ByteBuffer buffer = ByteBuffer.allocate(8 * 1024 * 1024);
+                copySamples(video, muxer, outVideo, buffer);
+                copySamples(audio, muxer, outAudio, buffer);
+                muxer.stop();
+            } finally {
+                muxer.release();
+            }
+        } finally {
+            video.release();
+            audio.release();
+        }
+    }
+
+    private static void copySamples(MediaExtractor source, MediaMuxer target, int track, ByteBuffer buffer)
+            throws IOException {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        while (true) {
+            buffer.clear();
+            int size = source.readSampleData(buffer, 0);
+            if (size < 0) return;
+            if (size > buffer.capacity()) throw new IOException("Media sample exceeds buffer capacity");
+            int flags = (source.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+            info.set(0, size, source.getSampleTime(), flags);
+            target.writeSampleData(track, buffer, info);
+            source.advance();
+        }
+    }
+
+    private static int findTrack(MediaExtractor extractor, String type) {
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith(type)) return i;
+        }
+        return -1;
     }
 
     static boolean repairMp4(File file) throws IOException {
@@ -119,14 +184,7 @@ final class ShareMp4 {
         MediaExtractor extractor = new MediaExtractor();
         try {
             extractor.setDataSource(file.getAbsolutePath());
-            int video = -1;
-            for (int i = 0; i < extractor.getTrackCount(); i++) {
-                String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("video/")) {
-                    video = i;
-                    break;
-                }
-            }
+            int video = findTrack(extractor, "video/");
             if (video < 0) return false;
             MediaFormat format = extractor.getTrackFormat(video);
             long duration = format.containsKey(MediaFormat.KEY_DURATION)
