@@ -7,3 +7,8 @@ local.properties
 
 # Android packages are distributed through GitHub Releases.
 *.apk
+
+# Web app build artifacts and dependencies
+web/node_modules/
+web/dist/
+web/.vercel/

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0D0D0F" />
+    <title>ClipBeam — Send the video, not the link</title>
+    <meta
+      name="description"
+      content="Turn public X, Instagram, Reddit, and Pinterest video posts into clean, shareable MP4s in seconds. Free, open source, zero storage clutter."
+    />
+    <meta property="og:title" content="ClipBeam — Send the video, not the link" />
+    <meta
+      property="og:description"
+      content="Turn public X, Instagram, Reddit, and Pinterest links into playable MP4s ready for WhatsApp, iMessage, and Telegram."
+    />
+    <meta property="og:image" content="/clipbeam-demo-poster.png" />
+    <link rel="icon" type="image/jpeg" href="/icon.jpg" />
+    <link rel="apple-touch-icon" href="/icon.jpg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="#" class="brand">
+          <img src="/icon.jpg" alt="ClipBeam" class="brand-icon" width="32" height="32" />
+          <span class="brand-name">ClipBeam</span>
+        </a>
+        <nav class="nav">
+          <a href="#demo">Demo</a>
+          <a href="#android">Android APK</a>
+          <a href="https://github.com/SuryaNarayanaa/ClipBeam" target="_blank" rel="noopener">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="pill-badge">
+            <span class="dot"></span>
+            <span>Open source · Zero tracking · Zero clutter</span>
+          </div>
+          <h1>Send the video, not the link.</h1>
+          <p class="hero-sub">
+            Turn any public X, Instagram, Reddit, or Pinterest video into a clean MP4 ready to share in seconds.
+          </p>
+
+          <div class="tool-card" id="app">
+            <form id="clip-form" class="input-row" autocomplete="off">
+              <div class="input-wrap">
+                <input
+                  id="url-input"
+                  type="url"
+                  inputmode="url"
+                  placeholder="Paste a public X, Instagram, Reddit, or Pinterest link"
+                  aria-label="Public video link"
+                  spellcheck="false"
+                />
+                <button type="button" id="paste-btn" class="ghost-btn" title="Paste from clipboard">
+                  Paste
+                </button>
+              </div>
+              <button type="submit" id="prepare-btn" class="primary-pill">Prepare clip</button>
+            </form>
+
+            <div class="platform-row" aria-label="Supported platforms">
+              <span class="chip">X &amp; GIFs</span>
+              <span class="chip">Instagram Reels</span>
+              <span class="chip">Reddit + Audio</span>
+              <span class="chip">Pinterest Pins</span>
+            </div>
+
+            <div id="progress-wrap" class="progress-wrap hidden" role="status" aria-live="polite">
+              <div class="progress-track">
+                <div id="progress-bar" class="progress-bar indeterminate"></div>
+              </div>
+              <div class="progress-meta">
+                <span id="status-text">Preparing clip…</span>
+                <button type="button" id="cancel-btn" class="text-btn">Cancel</button>
+              </div>
+            </div>
+
+            <p id="error-box" class="error-box hidden" role="alert"></p>
+
+            <div id="results" class="results"></div>
+
+            <p class="privacy-note">
+              Clips stay in temporary browser memory only and are wiped automatically on your next clip or when you close this tab. Nothing is stored on our servers.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="demo">
+        <div class="container">
+          <div class="section-head">
+            <h2>Share in two taps</h2>
+            <p>
+              Watch ClipBeam convert a public post into a ready-to-play MP4 and hand it straight to your messaging app.
+            </p>
+          </div>
+          <div class="demo-frame">
+            <video
+              controls
+              playsinline
+              preload="metadata"
+              poster="/clipbeam-demo-poster.png"
+              src="/clipbeam-demo.mp4"
+            ></video>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="android">
+        <div class="container">
+          <div class="android-card">
+            <div class="android-top">
+              <div>
+                <div class="eyebrow">ClipBeam 0.4.0 Lite for Android</div>
+                <h2>Native speed, straight from your Share Sheet</h2>
+                <p class="android-sub">
+                  Share directly from X, Instagram, Reddit, or Pinterest to ClipBeam and jump straight into WhatsApp or Telegram. Runs directly from your phone’s connection with automatic <code>yt-dlp</code> fallback and auto-deletes temporary clips right after sharing.
+                </p>
+              </div>
+              <div class="android-actions">
+                <a
+                  class="primary-pill"
+                  href="https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.4.0-lite/ClipBeam-0.4.0-lite.apk"
+                >
+                  Download APK (v0.4.0)
+                </a>
+                <a
+                  class="secondary-pill"
+                  href="https://github.com/SuryaNarayanaa/ClipBeam/releases/tag/latest"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Rolling CI Build
+                </a>
+              </div>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="metric">
+                <div class="metric-val">1.5s</div>
+                <div class="metric-label">X / Twitter clip</div>
+              </div>
+              <div class="metric">
+                <div class="metric-val">3.3s</div>
+                <div class="metric-label">Reddit + audio mux</div>
+              </div>
+              <div class="metric">
+                <div class="metric-val">4.5s</div>
+                <div class="metric-label">Instagram Reel</div>
+              </div>
+              <div class="metric">
+                <div class="metric-val">0 MB</div>
+                <div class="metric-label">Left on storage</div>
+              </div>
+            </div>
+
+            <div class="features-grid">
+              <div class="feature">
+                <h3>Direct app handoff</h3>
+                <p>Pick a default app like WhatsApp or Telegram—or turn it off to always use Android’s share sheet.</p>
+              </div>
+              <div class="feature">
+                <h3>Zero clutter</h3>
+                <p>No Downloads or Gallery copies. Temporary clips are wiped automatically after sharing.</p>
+              </div>
+              <div class="feature">
+                <h3>Built for iOS &amp; Desktop too</h3>
+                <p>Use this web app right from Safari or Chrome—or pass <code>?url=...</code> from an iOS Shortcut.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>ClipBeam · GPL-3.0 Open Source</span>
+        <div class="footer-links">
+          <a href="https://github.com/SuryaNarayanaa/ClipBeam" target="_blank" rel="noopener">Source</a>
+          <a href="https://github.com/SuryaNarayanaa/ClipBeam/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/SuryaNarayanaa/ClipBeam/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

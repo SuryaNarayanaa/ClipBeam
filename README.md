@@ -2,7 +2,7 @@
 
 <img src="docs/assets/clipbeam-icon.jpg" alt="ClipBeam app icon" width="84" height="84">
 
-ClipBeam turns public videos from X, Instagram, Reddit, and Pinterest into MP4s you can send on Android. It also handles animated GIFs from X.
+ClipBeam turns public videos from X, Instagram, Reddit, and Pinterest into MP4s you can send on Android—or right from your browser via **[ClipBeam Web](https://clipbeam-flame.vercel.app)** (`web/`). It also handles animated GIFs from X.
 
 ## Demo
 

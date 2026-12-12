@@ -1,0 +1,25 @@
+{
+  "name": "ClipBeam",
+  "short_name": "ClipBeam",
+  "description": "Turn public X, Instagram, Reddit, and Pinterest links into shareable MP4s in seconds.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0D0D0F",
+  "theme_color": "#0D0D0F",
+  "icons": [
+    {
+      "src": "/icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
+}
