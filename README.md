@@ -12,7 +12,7 @@ ClipBeam turns public videos from X, Instagram, Reddit, and Pinterest into MP4s 
 
 [Watch the MP4](docs/clipbeam-demo.mp4) · [View the poster](docs/clipbeam-demo-poster.png)
 
-The silent walkthrough recreates the Android flow offline using the repaired sample clip and WhatsApp captures.
+This 24-second walkthrough shows ClipBeam 0.3.0 preparing a [public Reddit video](https://www.reddit.com/r/aww/comments/90bu6w/), sharing the MP4 through Android’s share sheet, and playing it in a test receiver. It ends with Instagram and Pinterest previews. Recorded on an Android 16 emulator with download waits shortened.
 
 ## Send a clip
 
