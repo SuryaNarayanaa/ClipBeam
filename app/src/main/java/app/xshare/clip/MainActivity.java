@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
@@ -31,6 +32,7 @@ import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -65,14 +67,28 @@ public final class MainActivity extends Activity {
     private static final long POST_SHARE_CLEANUP_MS = 90 * 1000L;
     private static final long MAX_BYTES = 64 * 1024 * 1024L;
     private static final String MP4_FORMAT = "b[ext=mp4][protocol=https][vcodec^=avc][height<=720]"
-            + "/b[ext=mp4][protocol=https][height<=720]/b[ext=mp4][protocol=https]";
+            + "/b[ext=mp4][protocol=https][height<=720]/b[ext=mp4][protocol=https]/b[ext=webm][protocol=https][height<=720]/b[protocol=https]";
+    private static final String HD_FORMAT = "b[ext=mp4][protocol=https][vcodec^=avc]"
+            + "/b[ext=mp4][protocol=https]/b[ext=webm][protocol=https]/b[protocol=https]";
+    private static final String WEBM_FORMAT = "b[ext=webm][protocol=https]/b[ext=mp4][protocol=https]/b[protocol=https]";
+    private static final String AUDIO_FORMAT = "ba[ext=m4a][protocol=https]/ba[ext=mp3][protocol=https]"
+            + "/ba[ext=webm][protocol=https]/ba[protocol=https]/b[ext=mp4][protocol=https]";
     private static final String VIDEO_ONLY_FORMAT = "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)'][height<=720]"
             + "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)']";
-    private static final String REDDIT_AUDIO_FORMAT = ",ba[ext=m4a][protocol=https][acodec^=mp4a]";
+    private static final String VIDEO_ONLY_HD_FORMAT = "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)']";
+    private static final String SEPARATE_AUDIO_FORMAT = ",ba[ext=m4a][protocol=https][acodec^=mp4a]";
     private static final String PREFS = "clipbeam_prefs";
     private static final String KEY_USE_DEFAULT = "use_default_app";
     private static final String KEY_DEFAULT_PKG = "default_app_pkg";
     private static final String KEY_DEFAULT_LABEL = "default_app_label";
+    private static final String KEY_FORMAT = "output_format";
+    private static final String[][] FORMAT_OPTIONS = {
+            {"auto", "MP4 720p"},
+            {"hd", "HD / Best"},
+            {"webm", "WebM"},
+            {"audio", "Audio"},
+            {"gif", "GIF"}
+    };
 
     // Dedicated pools so cleanup or thumbnail decoding never blocks active network/share work.
     private static final ExecutorService NET = Executors.newFixedThreadPool(6, r -> {
@@ -111,12 +127,18 @@ public final class MainActivity extends Activity {
         final File video;
         volatile Bitmap thumb;
         final String meta;
+        final String kind;
+        final String mimeType;
+        final String ext;
 
-        ShareReady(File original, File video, Bitmap thumb, String meta) {
+        ShareReady(File original, File video, Bitmap thumb, String meta, String kind, String mimeType, String ext) {
             this.original = original;
             this.video = video;
             this.thumb = thumb;
             this.meta = meta;
+            this.kind = kind != null ? kind : "video";
+            this.mimeType = mimeType != null ? mimeType : "video/mp4";
+            this.ext = ext != null ? ext : "mp4";
         }
     }
 
@@ -148,6 +170,7 @@ public final class MainActivity extends Activity {
     private Button prepare;
     private ProgressBar progress;
     private LinearLayout results;
+    private final Map<String, TextView> formatChips = new LinkedHashMap<>();
     private Switch defaultToggle;
     private TextView defaultSubtitle;
     private LinearLayout defaultAppRow;
@@ -176,7 +199,8 @@ public final class MainActivity extends Activity {
                     long jobId = JOB_SEQ.incrementAndGet();
                     activeJobId = jobId;
                     final String postToFetch = earlyCanonical;
-                    NET.execute(() -> download(postToFetch, jobId, createStartNs));
+                    final String fmtToFetch = selectedFormat();
+                    NET.execute(() -> download(postToFetch, fmtToFetch, jobId, createStartNs));
                     earlyNetworkStarted = true;
                 } else {
                     earlyInvalidShare = true;
@@ -233,7 +257,7 @@ public final class MainActivity extends Activity {
 
         // Pill URL input
         url = new EditText(this);
-        url.setHint("Paste a public video link");
+        url.setHint("Paste a public media link");
         url.setHintTextColor(INK_MUTED);
         url.setTextColor(INK_PRIMARY);
         url.setTextSize(15);
@@ -247,8 +271,41 @@ public final class MainActivity extends Activity {
         url.setLayoutParams(urlLp);
         screen.addView(url);
 
+        // Output format selector row
+        HorizontalScrollView formatScroll = new HorizontalScrollView(this);
+        formatScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams fmtScrollLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fmtScrollLp.bottomMargin = dp(12);
+        formatScroll.setLayoutParams(fmtScrollLp);
+
+        LinearLayout formatRow = new LinearLayout(this);
+        formatRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (String[] opt : FORMAT_OPTIONS) {
+            final String fmtKey = opt[0];
+            TextView chip = new TextView(this);
+            chip.setText(opt[1]);
+            chip.setTextSize(13);
+            chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            chip.setPadding(dp(14), dp(8), dp(14), dp(8));
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            chipLp.rightMargin = dp(8);
+            chip.setLayoutParams(chipLp);
+            chip.setOnClickListener(v -> {
+                if (busy) return;
+                prefs.edit().putString(KEY_FORMAT, fmtKey).apply();
+                refreshFormatChips();
+            });
+            formatChips.put(fmtKey, chip);
+            formatRow.addView(chip);
+        }
+        formatScroll.addView(formatRow);
+        screen.addView(formatScroll);
+        refreshFormatChips();
+
         // High-contrast monochrome primary pill CTA
-        prepare = makePrimaryPill("Prepare clip");
+        prepare = makePrimaryPill("Prepare media");
         prepare.setOnClickListener(v -> prepare(url.getText().toString(), false));
         screen.addView(prepare);
 
@@ -400,10 +457,10 @@ public final class MainActivity extends Activity {
         if (earlyCanonical != null) {
             url.setText(earlyCanonical);
             if (earlyNetworkStarted) {
-                enterBusyUi("Preparing clip…");
+                enterBusyUi("Preparing media…");
             }
         } else if (earlyInvalidShare) {
-            showStatus("Share a public video from X, Instagram, Reddit, or Pinterest.");
+            showStatus("Share a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky, Pinterest, Facebook, Vimeo, Twitch, and more.");
         }
     }
 
@@ -435,6 +492,17 @@ public final class MainActivity extends Activity {
     }
 
     private boolean useDefaultApp() { return prefs.getBoolean(KEY_USE_DEFAULT, false); }
+    private String selectedFormat() { return FastExtractor.normalizeFormat(prefs.getString(KEY_FORMAT, "auto")); }
+
+    private void refreshFormatChips() {
+        String active = selectedFormat();
+        for (Map.Entry<String, TextView> e : formatChips.entrySet()) {
+            boolean isOn = e.getKey().equals(active);
+            TextView tv = e.getValue();
+            tv.setTextColor(isOn ? CTA_INK : INK_SECONDARY);
+            tv.setBackground(makePill(isOn ? CTA_BG : SURFACE_LOW, 18));
+        }
+    }
     private String getDefaultPackage() { return prefs.getString(KEY_DEFAULT_PKG, null); }
     private String getDefaultLabel() {
         String label = prefs.getString(KEY_DEFAULT_LABEL, null);
@@ -535,7 +603,7 @@ public final class MainActivity extends Activity {
             url.setText(canonical);
             prepare(canonical, true);
         } else {
-            showStatus("Share a public video from X, Instagram, Reddit, or Pinterest.");
+            showStatus("Share a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky, Pinterest, Facebook, Vimeo, Twitch, and more.");
         }
     }
 
@@ -555,7 +623,7 @@ public final class MainActivity extends Activity {
     private void prepare(CharSequence text, boolean autoSend) {
         String post = PostLink.canonicalize(text);
         if (post == null) {
-            showStatus("Paste a public video link from X, Instagram, Reddit, or Pinterest.");
+            showStatus("Paste a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky, Pinterest, Facebook, Vimeo, Twitch, and more.");
             return;
         }
         final long startNs = System.nanoTime();
@@ -563,29 +631,43 @@ public final class MainActivity extends Activity {
         activeJobId = jobId;
         autoSendOnReady = autoSend;
         lastPrepared = null;
+        final String requestedFormat = selectedFormat();
 
-        enterBusyUi("Preparing clip…");
-        NET.execute(() -> download(post, jobId, startNs));
+        enterBusyUi("Preparing media…");
+        NET.execute(() -> download(post, requestedFormat, jobId, startNs));
     }
 
     private void prewarmCdn(String canonicalPost) {
         try {
-            String host = URI.create(canonicalPost).getHost();
-            if ("x.com".equals(host)) {
-                NET.execute(() -> ClipSource.prewarm("https://video.twimg.com/"));
-            } else if ("www.reddit.com".equals(host) || "v.redd.it".equals(host)) {
-                NET.execute(() -> ClipSource.prewarm("https://v.redd.it/"));
-            } else if ("pin.it".equals(host)) {
-                NET.execute(() -> ClipSource.prewarm("https://www.pinterest.com/"));
-                NET.execute(() -> ClipSource.prewarm("https://v1.pinimg.com/"));
-            } else if ("www.pinterest.com".equals(host)) {
-                NET.execute(() -> ClipSource.prewarm("https://v1.pinimg.com/"));
+            String platform = PostLink.platformForCanonical(URI.create(canonicalPost));
+            if (platform == null) return;
+            switch (platform) {
+                case "x":
+                    NET.execute(() -> ClipSource.prewarm("https://video.twimg.com/"));
+                    break;
+                case "reddit":
+                    NET.execute(() -> ClipSource.prewarm("https://v.redd.it/"));
+                    break;
+                case "pinterest":
+                    NET.execute(() -> ClipSource.prewarm("https://v1.pinimg.com/"));
+                    break;
+                case "youtube":
+                    NET.execute(() -> ClipSource.prewarm("https://www.youtube.com/"));
+                    break;
+                case "bluesky":
+                    NET.execute(() -> ClipSource.prewarm("https://public.api.bsky.app/"));
+                    break;
+                case "vimeo":
+                    NET.execute(() -> ClipSource.prewarm("https://player.vimeo.com/"));
+                    break;
+                default:
+                    break;
             }
         } catch (IllegalArgumentException ignored) {
         }
     }
 
-    private void download(String post, long jobId, long startNs) {
+    private void download(String post, String requestedFormat, long jobId, long startNs) {
         File batch = new File(cache, "tmp-" + UUID.randomUUID());
         activeBatchDir = batch;
         // Wipe any older temporary clips in the background so storage never accumulates.
@@ -600,15 +682,15 @@ public final class MainActivity extends Activity {
             if (!batch.mkdirs()) throw new IOException("Could not create cache directory");
 
             // Fast native Java path first (zero Python / yt-dlp startup).
-            ShareReady[] prepared = tryFastPath(link, redditManifest, batch, jobId);
+            ShareReady[] prepared = tryFastPath(link, redditManifest, requestedFormat, batch, jobId);
             String mode = "fast";
 
             // Automatic fallback to bundled yt-dlp if native extraction did not succeed.
             if (prepared == null || prepared.length == 0) {
                 mode = "ytdlp";
                 cleanDirectory(batch);
-                updateStatusAsync(jobId, "Preparing clip…", -1);
-                prepared = runYtDlpFallback(link, reddit, redditManifest, batch);
+                updateStatusAsync(jobId, "Preparing media…", -1);
+                prepared = runYtDlpFallback(link, reddit, redditManifest, requestedFormat, batch);
             }
 
             if (gone || activeJobId != jobId) {
@@ -617,25 +699,25 @@ public final class MainActivity extends Activity {
             }
 
             batch.setLastModified(System.currentTimeMillis());
-            Log.i(TAG, String.format(Locale.ROOT, "TIMING mode=%s host=%s clips=%d total=%.0fms",
-                    mode, host, prepared.length, msSince(startNs)));
+            Log.i(TAG, String.format(Locale.ROOT, "TIMING mode=%s host=%s fmt=%s clips=%d total=%.0fms",
+                    mode, host, requestedFormat, prepared.length, msSince(startNs)));
             deliverIfActive(jobId, prepared, batch);
         } catch (Exception | LinkageError error) {
-            Log.w(TAG, "Clip preparation failed (" + error.getClass().getSimpleName() + ": " + error.getMessage() + ")");
+            Log.w(TAG, "Media preparation failed (" + error.getClass().getSimpleName() + ": " + error.getMessage() + ")");
             erase(batch);
             runOnUiThread(() -> {
                 if (!gone && activeJobId == jobId) {
                     idle();
-                    showStatus("Couldn’t prepare this clip. Try a public video post or a different link to the same post.");
+                    showStatus("Couldn’t prepare this media. Try a public post or a different link to the same post.");
                 }
             });
         }
     }
 
-    private ShareReady[] tryFastPath(URI link, URI redditManifest, File batch, long jobId) {
+    private ShareReady[] tryFastPath(URI link, URI redditManifest, String requestedFormat, File batch, long jobId) {
         try {
             long tExtractStart = System.nanoTime();
-            List<FastExtractor.MediaItem> items = FastExtractor.extract(link, redditManifest);
+            List<FastExtractor.MediaItem> items = FastExtractor.extract(link, redditManifest, requestedFormat);
             long tExtractEnd = System.nanoTime();
             if (items.isEmpty()) {
                 Log.i(TAG, String.format(Locale.ROOT, "FastExtractor returned empty for %s (%.0fms), falling back",
@@ -657,9 +739,10 @@ public final class MainActivity extends Activity {
             long tNormStart = System.nanoTime();
             List<ShareReady> ready = new ArrayList<>(downloaded.size());
             for (FastDownloader.DownloadedClip clip : downloaded) {
-                ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(clip.video, clip.audio, MAX_BYTES);
+                ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(
+                        clip.video, clip.audio, clip.kind, clip.mimeType, clip.ext, requestedFormat, MAX_BYTES);
                 if (norm != null) {
-                    ready.add(new ShareReady(norm.file, norm.file, null, norm.meta));
+                    ready.add(new ShareReady(norm.file, norm.file, null, norm.meta, norm.kind, norm.mimeType, norm.ext));
                 }
             }
             long tNormEnd = System.nanoTime();
@@ -675,9 +758,15 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private ShareReady[] runYtDlpFallback(URI link, boolean reddit, URI redditManifest, File batch) throws Exception {
-        URI source = reddit ? (redditManifest != null ? redditManifest : ClipSource.redditManifest(link)) : link;
+    private ShareReady[] runYtDlpFallback(
+            URI link,
+            boolean reddit,
+            URI redditManifest,
+            String requestedFormat,
+            File batch) throws Exception {
+        URI source = (reddit && redditManifest != null) ? redditManifest : link;
         String host = link.getHost();
+        String platform = PostLink.platformForCanonical(link);
         YoutubeDL engine = YoutubeDL.getInstance();
         engine.init(getApplicationContext());
         YoutubeDLRequest request = new YoutubeDLRequest(source.toString());
@@ -694,10 +783,22 @@ public final class MainActivity extends Activity {
         request.addOption("--max-downloads", "4");
         request.addOption("--max-filesize", "64M");
         request.addOption("--match-filter", "!is_live");
-        String format = "x.com".equals(host) ? MP4_FORMAT : MP4_FORMAT + VIDEO_ONLY_FORMAT;
-        if (reddit) format += REDDIT_AUDIO_FORMAT;
+
+        String format;
+        boolean needsSeparateAudio = reddit || "youtube".equals(platform);
+        if ("audio".equals(requestedFormat) || "soundcloud".equals(platform)) {
+            format = AUDIO_FORMAT;
+        } else if ("webm".equals(requestedFormat)) {
+            format = WEBM_FORMAT;
+        } else if ("hd".equals(requestedFormat)) {
+            format = "x.com".equals(host) ? HD_FORMAT : HD_FORMAT + VIDEO_ONLY_HD_FORMAT;
+            if (needsSeparateAudio) format += SEPARATE_AUDIO_FORMAT;
+        } else {
+            format = "x.com".equals(host) ? MP4_FORMAT : MP4_FORMAT + VIDEO_ONLY_FORMAT;
+            if (needsSeparateAudio) format += SEPARATE_AUDIO_FORMAT;
+        }
         request.addOption("-f", format);
-        String filename = reddit ? "clip-01.%(ext)s" : "clip-%(autonumber)02d.%(ext)s";
+        String filename = needsSeparateAudio ? "clip-01.%(ext)s" : "clip-%(autonumber)02d.%(ext)s";
         request.addOption("-o", new File(batch, filename).getAbsolutePath());
         try {
             engine.execute(request, null, null);
@@ -705,17 +806,26 @@ public final class MainActivity extends Activity {
             if (clips(batch).length == 0) throw error;
         }
         File[] files = clips(batch);
-        if (files.length == 0) throw new IOException("No compatible videos");
-        File redditAudio = new File(batch, "clip-01.m4a");
-        File audio = reddit && redditAudio.isFile() ? redditAudio : null;
-        ShareReady[] prepared = new ShareReady[files.length];
-        for (int i = 0; i < files.length; i++) {
-            ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(files[i], audio, MAX_BYTES);
-            File target = norm != null ? norm.file : files[i];
-            String meta = norm != null ? norm.meta : ShareMp4.formatMeta(0, 0, 0, target.length());
-            prepared[i] = new ShareReady(target, norm != null ? norm.file : null, null, meta);
+        if (files.length == 0) throw new IOException("No compatible media found");
+        File sepAudioM4a = new File(batch, "clip-01.m4a");
+        boolean hasPairedAudio = needsSeparateAudio && sepAudioM4a.isFile() && files.length > 1
+                && !"audio".equals(requestedFormat);
+        List<ShareReady> out = new ArrayList<>();
+        for (File file : files) {
+            if (hasPairedAudio && file.equals(sepAudioM4a)) continue;
+            File pairedAudio = (hasPairedAudio && file.getName().equals("clip-01.mp4")) ? sepAudioM4a : null;
+            String[] inferred = FastExtractor.mimeAndExtForUrl(file.getName(), "video");
+            ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(
+                    file, pairedAudio, inferred[0], inferred[1], inferred[2], requestedFormat, MAX_BYTES);
+            if (norm != null) {
+                out.add(new ShareReady(norm.file, norm.file, null, norm.meta, norm.kind, norm.mimeType, norm.ext));
+            } else {
+                String meta = ShareMp4.formatMetaWithTag(0, 0, 0, file.length(), inferred[2]);
+                out.add(new ShareReady(file, file, null, meta, inferred[0], inferred[1], inferred[2]));
+            }
         }
-        return prepared;
+        if (out.isEmpty()) throw new IOException("No compatible media found");
+        return out.toArray(new ShareReady[0]);
     }
 
     private void deliverIfActive(long jobId, ShareReady[] prepared, File batch) {
@@ -762,11 +872,24 @@ public final class MainActivity extends Activity {
         return (System.nanoTime() - startNs) / 1_000_000.0;
     }
 
-    private static Bitmap extractThumb(File file) {
+    private static Bitmap extractThumb(File file, String kind) {
         if (file == null || !file.isFile()) return null;
+        if ("image".equals(kind)) {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            BitmapFactory.Options decode = new BitmapFactory.Options();
+            decode.inSampleSize = maxDim > 256 ? Math.max(1, maxDim / 256) : 1;
+            return BitmapFactory.decodeFile(file.getAbsolutePath(), decode);
+        }
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
             mmr.setDataSource(file.getAbsolutePath());
+            if ("audio".equals(kind)) {
+                byte[] art = mmr.getEmbeddedPicture();
+                return art != null ? BitmapFactory.decodeByteArray(art, 0, art.length) : null;
+            }
             return mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
         } catch (RuntimeException ignored) {
             return null;
@@ -776,7 +899,8 @@ public final class MainActivity extends Activity {
     }
 
     private static File[] clips(File batch) {
-        File[] files = batch.listFiles(file -> file.isFile() && file.getName().matches("clip-[0-9]+\\.mp4")
+        File[] files = batch.listFiles(file -> file.isFile()
+                && file.getName().matches("clip-[0-9]+\\.(?:mp4|webm|mov|m4a|mp3|ogg|opus|wav|gif|jpe?g|png|webp|avif)")
                 && file.length() > 0 && file.length() <= MAX_BYTES);
         if (files == null) return new File[0];
         Arrays.sort(files, Comparator.comparing(File::getName));
@@ -810,8 +934,8 @@ public final class MainActivity extends Activity {
         // Launch the receiving app / share sheet FIRST before building result card views
         // or decoding thumbnails so zero milliseconds are wasted on the critical path.
         if (shouldAutoSend && files.length == 1 && files[0].video != null) {
-            copyIfClipboardSupported(files[0].video, "video/mp4");
-            share(files[0].video);
+            copyIfClipboardSupported(files[0].video, files[0].mimeType);
+            share(files[0].video, files[0].mimeType);
         }
 
         idle();
@@ -860,8 +984,9 @@ public final class MainActivity extends Activity {
                 iv.setImageBitmap(clip.thumb);
             } else {
                 final File thumbTarget = clip.video != null ? clip.video : clip.original;
+                final String thumbKind = clip.kind;
                 THUMB.execute(() -> {
-                    Bitmap bmp = extractThumb(thumbTarget);
+                    Bitmap bmp = extractThumb(thumbTarget, thumbKind);
                     if (bmp != null) {
                         clip.thumb = bmp;
                         runOnUiThread(() -> {
@@ -890,8 +1015,11 @@ public final class MainActivity extends Activity {
             card.addView(metaRow);
 
             if (clip.video != null) {
-                Button shareBtn = makePrimaryPill(actionTarget);
-                shareBtn.setOnClickListener(v -> share(clip.video));
+                String btnLabel = (useDefaultApp() && getDefaultLabel() != null)
+                        ? "Send " + clip.ext.toUpperCase(Locale.ROOT) + " to " + getDefaultLabel()
+                        : "Share " + clip.ext.toUpperCase(Locale.ROOT);
+                Button shareBtn = makePrimaryPill(btnLabel);
+                shareBtn.setOnClickListener(v -> share(clip.video, clip.mimeType));
                 card.addView(shareBtn);
             }
 
@@ -924,14 +1052,15 @@ public final class MainActivity extends Activity {
                 || "image/webp".equals(mimeType);
     }
 
-    private void share(File file) {
+    private void share(File file, String mimeType) {
         if (!file.isFile()) {
-            showStatus("This temporary clip was already cleaned up. Prepare it again.");
+            showStatus("This temporary media was already cleaned up. Prepare it again.");
             return;
         }
+        String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/mp4";
         Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".clips", file);
         Intent send = new Intent(Intent.ACTION_SEND)
-                .setType("video/mp4")
+                .setType(safeMime)
                 .putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         send.setClipData(ClipData.newUri(getContentResolver(), "ClipBeam", uri));
@@ -951,7 +1080,7 @@ public final class MainActivity extends Activity {
                 }
             }
         }
-        startActivity(Intent.createChooser(send, "Share video"));
+        startActivity(Intent.createChooser(send, "Share media"));
     }
 
     private void stageForPicker(File file) {

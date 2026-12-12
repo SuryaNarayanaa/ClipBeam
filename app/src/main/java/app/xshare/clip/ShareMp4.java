@@ -1,5 +1,6 @@
 package app.xshare.clip;
 
+import android.graphics.BitmapFactory;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -23,28 +24,67 @@ final class ShareMp4 {
     static final class NormalizedClip {
         final File file;
         final String meta;
+        final String kind;
+        final String mimeType;
+        final String ext;
 
-        NormalizedClip(File file, String meta) {
+        NormalizedClip(File file, String meta, String kind, String mimeType, String ext) {
             this.file = file;
             this.meta = meta;
+            this.kind = kind;
+            this.mimeType = mimeType;
+            this.ext = ext;
         }
     }
 
     private ShareMp4() {}
 
-    /**
-     * Zero-copy normalization when no separate audio track is present (repairs ctts in-place and
-     * renames atomically), or fast direct-buffer muxing for Reddit separate video+audio tracks.
-     * Performs validation and metadata extraction in a single MediaExtractor pass.
-     */
     static NormalizedClip normalizeWithMeta(File input, File audio, long maxBytes) {
+        String[] inferred = FastExtractor.mimeAndExtForUrl(input.getName(), "video");
+        return normalizeWithMeta(input, audio, inferred[0], inferred[1], inferred[2], "auto", maxBytes);
+    }
+
+    /**
+     * Normalizes & validates video (MP4/WebM/MOV), audio (M4A/MP3/OGG/WAV/WebM), and image/GIF files.
+     * Supports zero-copy MP4 ctts repair, MP4/WebM separate video+audio muxing, and lossless audio extraction.
+     */
+    static NormalizedClip normalizeWithMeta(
+            File input,
+            File audio,
+            String kind,
+            String mimeType,
+            String ext,
+            String requestedFormat,
+            long maxBytes) {
+        String safeKind = kind != null ? kind : "video";
+        String safeMime = mimeType != null ? mimeType : "video/mp4";
+        String safeExt = ext != null ? ext : "mp4";
+
+        // Lossless audio-only extraction from MP4/WebM video when user requested Audio mode.
+        if ("audio".equals(requestedFormat) && "video".equals(safeKind) && audio == null
+                && ("mp4".equals(safeExt) || "webm".equals(safeExt))) {
+            String outExt = "webm".equals(safeExt) ? "webm" : "m4a";
+            String outMime = "webm".equals(safeExt) ? "audio/webm" : "audio/mp4";
+            String baseName = input.getName().replaceFirst("\\.[^.]+$", "");
+            File audioOut = new File(input.getParentFile(), "ready-" + baseName + "." + outExt);
+            try {
+                String meta = extractAudioTrack(input, audioOut, "webm".equals(safeExt));
+                if (meta != null && audioOut.length() > 0 && audioOut.length() <= maxBytes) {
+                    input.delete();
+                    return new NormalizedClip(audioOut, meta, "audio", outMime, outExt);
+                }
+            } catch (IOException | RuntimeException error) {
+                Log.w(TAG, "Audio-only extraction failed, falling back to video: " + input.getName(), error);
+            }
+            audioOut.delete();
+        }
+
         File output = new File(input.getParentFile(), "ready-" + input.getName());
         boolean renamed = false;
         boolean ok = false;
         try {
             String meta;
-            if (audio == null) {
-                repairMp4(input);
+            if ("image".equals(safeKind)) {
                 if (output.exists()) output.delete();
                 if (input.renameTo(output)) {
                     renamed = true;
@@ -52,20 +92,42 @@ final class ShareMp4 {
                     Files.copy(input.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 }
                 if (output.length() <= 0 || output.length() > maxBytes) return null;
-                meta = inspectAndroidVideo(output);
+                meta = inspectAndroidImage(output, safeExt);
+            } else if ("audio".equals(safeKind)) {
+                if (output.exists()) output.delete();
+                if (input.renameTo(output)) {
+                    renamed = true;
+                } else {
+                    Files.copy(input.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                if (output.length() <= 0 || output.length() > maxBytes) return null;
+                meta = inspectAndroidAudio(output, safeExt);
+            } else if (audio == null) {
+                if ("mp4".equals(safeExt)) {
+                    repairMp4(input);
+                }
+                if (output.exists()) output.delete();
+                if (input.renameTo(output)) {
+                    renamed = true;
+                } else {
+                    Files.copy(input.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                if (output.length() <= 0 || output.length() > maxBytes) return null;
+                meta = inspectAndroidVideo(output, safeExt);
             } else {
                 if (input.length() + audio.length() > maxBytes) return null;
-                meta = joinTracks(input, audio, output);
+                boolean isWebm = "webm".equals(safeExt);
+                meta = joinTracks(input, audio, output, isWebm);
                 input.delete();
                 audio.delete();
                 if (output.length() <= 0 || output.length() > maxBytes) return null;
             }
             if (meta == null) {
-                Log.w(TAG, "Normalized MP4 is not readable by Android MediaExtractor: " + output.getName());
+                Log.w(TAG, "Normalized media is not readable by Android: " + output.getName());
                 return null;
             }
             ok = true;
-            return new NormalizedClip(output, meta);
+            return new NormalizedClip(output, meta, safeKind, safeMime, safeExt);
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "Failed to normalize " + input.getName(), error);
             return null;
@@ -85,8 +147,45 @@ final class ShareMp4 {
         return clip != null ? clip.file : null;
     }
 
-    /** Single-pass MediaExtractor validation + human-readable metadata formatting. */
+    static String inspectAndroidImage(File file, String ext) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+            // Still allow valid GIF/AVIF/WebP files if dimensions couldn't be decoded on older Android.
+            if (file.length() > 0 && ("gif".equals(ext) || "avif".equals(ext) || "webp".equals(ext))) {
+                return formatMetaWithTag(0, 0, 0, file.length(), ext);
+            }
+            return null;
+        }
+        return formatMetaWithTag(0, opts.outWidth, opts.outHeight, file.length(), ext);
+    }
+
+    static String inspectAndroidAudio(File file, String ext) {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            int audio = findTrack(extractor, "audio/");
+            if (audio < 0) return null;
+            MediaFormat format = extractor.getTrackFormat(audio);
+            long durationUs = format.containsKey(MediaFormat.KEY_DURATION)
+                    ? format.getLong(MediaFormat.KEY_DURATION) : 0;
+            if (durationUs <= 0) durationUs = metadataDuration(file);
+            if (durationUs > MAX_DURATION_US) return null;
+            return formatMetaWithTag(durationUs, 0, 0, file.length(), ext);
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Audio validation failed for " + file.getName(), error);
+            return null;
+        } finally {
+            extractor.release();
+        }
+    }
+
     static String inspectAndroidVideo(File file) {
+        return inspectAndroidVideo(file, "mp4");
+    }
+
+    static String inspectAndroidVideo(File file, String ext) {
         MediaExtractor extractor = new MediaExtractor();
         try {
             extractor.setDataSource(file.getAbsolutePath());
@@ -106,7 +205,7 @@ final class ShareMp4 {
                 w = h;
                 h = tmp;
             }
-            return formatMeta(durationUs, w, h, file.length());
+            return formatMetaWithTag(durationUs, w, h, file.length(), ext);
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "MediaExtractor validation failed for " + file.getName(), error);
             return null;
@@ -116,8 +215,16 @@ final class ShareMp4 {
     }
 
     static String formatMeta(long durationUs, int width, int height, long sizeBytes) {
-        StringBuilder sb = new StringBuilder(32);
+        return formatMetaWithTag(durationUs, width, height, sizeBytes, null);
+    }
+
+    static String formatMetaWithTag(long durationUs, int width, int height, long sizeBytes, String ext) {
+        StringBuilder sb = new StringBuilder(40);
+        if (ext != null && !ext.isEmpty()) {
+            sb.append(ext.toUpperCase(Locale.ROOT));
+        }
         if (durationUs > 0) {
+            if (sb.length() > 0) sb.append(" · ");
             sb.append(String.format(Locale.ROOT, "%.1fs", durationUs / 1_000_000.0));
         }
         if (width > 0 && height > 0) {
@@ -133,7 +240,38 @@ final class ShareMp4 {
         return sb.toString();
     }
 
-    private static String joinTracks(File videoFile, File audioFile, File output) throws IOException {
+    private static String extractAudioTrack(File input, File output, boolean isWebm) throws IOException {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(input.getAbsolutePath());
+            int audioTrack = findTrack(extractor, "audio/");
+            if (audioTrack < 0) return null;
+            extractor.selectTrack(audioTrack);
+            MediaFormat audioFormat = extractor.getTrackFormat(audioTrack);
+            long durationUs = audioFormat.containsKey(MediaFormat.KEY_DURATION)
+                    ? audioFormat.getLong(MediaFormat.KEY_DURATION) : 0;
+
+            int muxFmt = isWebm
+                    ? MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                    : MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4;
+            MediaMuxer muxer = new MediaMuxer(output.getAbsolutePath(), muxFmt);
+            try {
+                int outAudio = muxer.addTrack(audioFormat);
+                muxer.start();
+                ByteBuffer buffer = ByteBuffer.allocateDirect(INITIAL_MUX_BUFFER);
+                copySamples(extractor, muxer, outAudio, buffer);
+                muxer.stop();
+            } finally {
+                muxer.release();
+            }
+            if (durationUs <= 0) durationUs = metadataDuration(output);
+            return formatMetaWithTag(durationUs, 0, 0, output.length(), isWebm ? "webm" : "m4a");
+        } finally {
+            extractor.release();
+        }
+    }
+
+    private static String joinTracks(File videoFile, File audioFile, File output, boolean isWebm) throws IOException {
         MediaExtractor video = new MediaExtractor();
         MediaExtractor audio = new MediaExtractor();
         try {
@@ -141,7 +279,7 @@ final class ShareMp4 {
             audio.setDataSource(audioFile.getAbsolutePath());
             int videoTrack = findTrack(video, "video/");
             int audioTrack = findTrack(audio, "audio/");
-            if (videoTrack < 0 || audioTrack < 0) throw new IOException("Missing Reddit video or audio track");
+            if (videoTrack < 0 || audioTrack < 0) throw new IOException("Missing video or audio track");
             video.selectTrack(videoTrack);
             audio.selectTrack(audioTrack);
 
@@ -152,11 +290,14 @@ final class ShareMp4 {
             int h = videoFormat.containsKey(MediaFormat.KEY_HEIGHT) ? videoFormat.getInteger(MediaFormat.KEY_HEIGHT) : 0;
             int rot = videoFormat.containsKey(MediaFormat.KEY_ROTATION) ? videoFormat.getInteger(MediaFormat.KEY_ROTATION) : 0;
 
-            MediaMuxer muxer = new MediaMuxer(output.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int muxFmt = isWebm
+                    ? MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                    : MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4;
+            MediaMuxer muxer = new MediaMuxer(output.getAbsolutePath(), muxFmt);
             try {
                 int outVideo = muxer.addTrack(videoFormat);
                 int outAudio = muxer.addTrack(audio.getTrackFormat(audioTrack));
-                if (rot != 0) {
+                if (rot != 0 && !isWebm) {
                     muxer.setOrientationHint(rot);
                 }
                 muxer.start();
@@ -179,7 +320,7 @@ final class ShareMp4 {
                 w = h;
                 h = tmp;
             }
-            return formatMeta(durationUs, w, h, output.length());
+            return formatMetaWithTag(durationUs, w, h, output.length(), isWebm ? "webm" : "mp4");
         } finally {
             video.release();
             audio.release();
@@ -273,7 +414,6 @@ final class ShareMp4 {
         long tableBytes = end - (start + 8);
         if (entryCount * 8L > tableBytes) return false;
 
-        // Bulk-read ctts entries instead of 2 syscalls per entry.
         boolean hasNegative = false;
         long remaining = entryCount * 8L;
         byte[] chunk = new byte[(int) Math.min(remaining, 32768L)];
@@ -291,7 +431,6 @@ final class ShareMp4 {
             if (hasNegative) break;
             remaining -= toRead;
         }
-        // Twitter-vork writes 0x00000001 (version=0, flags=1) instead of version=0/1, flags=0.
         int fixedHeader = hasNegative ? 0x01000000 : 0x00000000;
         raf.seek(start);
         raf.writeInt(fixedHeader);

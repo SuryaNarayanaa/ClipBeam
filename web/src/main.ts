@@ -1,10 +1,20 @@
-import { canonicalize, type Platform } from '../lib/postlink';
+import {
+  canonicalize,
+  normalizeFormatPreference,
+  type FormatPreference,
+  type Platform,
+} from '../lib/postlink';
+import type { MediaKind } from '../lib/extractor';
 import { repairMp4Ctts } from './mp4Repair';
 
 interface ExtractedClip {
+  kind: MediaKind;
   videoUrl: string;
   audioUrl: string | null;
   platform: Platform;
+  mimeType: string;
+  ext: string;
+  isHls?: boolean;
   width?: number;
   height?: number;
 }
@@ -18,18 +28,24 @@ interface ExtractResponse {
 }
 
 interface ReadyClip {
+  kind: MediaKind;
   file: File;
   objectUrl: string;
   platform: Platform;
+  mimeType: string;
+  ext: string;
   width?: number;
   height?: number;
   elapsedMs: number;
 }
 
+const FORMAT_STORAGE_KEY = 'clipbeam_format';
+
 const form = document.getElementById('clip-form') as HTMLFormElement;
 const urlInput = document.getElementById('url-input') as HTMLInputElement;
 const pasteBtn = document.getElementById('paste-btn') as HTMLButtonElement;
 const prepareBtn = document.getElementById('prepare-btn') as HTMLButtonElement;
+const formatBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-format]'));
 const progressWrap = document.getElementById('progress-wrap') as HTMLDivElement;
 const progressBar = document.getElementById('progress-bar') as HTMLDivElement;
 const statusText = document.getElementById('status-text') as HTMLSpanElement;
@@ -39,6 +55,38 @@ const resultsEl = document.getElementById('results') as HTMLDivElement;
 
 let activeController: AbortController | null = null;
 let activeObjectUrls: string[] = [];
+let selectedFormat: FormatPreference = loadInitialFormat();
+
+function loadInitialFormat(): FormatPreference {
+  const qsFormat = new URLSearchParams(window.location.search).get('format');
+  if (qsFormat) return normalizeFormatPreference(qsFormat);
+  try {
+    return normalizeFormatPreference(localStorage.getItem(FORMAT_STORAGE_KEY));
+  } catch {
+    return 'auto';
+  }
+}
+
+function setSelectedFormat(fmt: FormatPreference) {
+  selectedFormat = fmt;
+  try {
+    localStorage.setItem(FORMAT_STORAGE_KEY, fmt);
+  } catch {
+    // ignore storage quota errors
+  }
+  for (const btn of formatBtns) {
+    const active = btn.dataset.format === fmt;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+}
+
+setSelectedFormat(selectedFormat);
+for (const btn of formatBtns) {
+  btn.addEventListener('click', () => {
+    setSelectedFormat(normalizeFormatPreference(btn.dataset.format));
+  });
+}
 
 function revokePreviousClips() {
   for (const url of activeObjectUrls) {
@@ -82,6 +130,7 @@ function setBusy(busy: boolean) {
   urlInput.disabled = busy;
   pasteBtn.disabled = busy;
   prepareBtn.disabled = busy;
+  for (const btn of formatBtns) btn.disabled = busy;
 }
 
 function formatBytes(bytes: number): string {
@@ -103,12 +152,13 @@ async function fetchBytesWithProgress(
   url: string,
   signal: AbortSignal,
   onChunk: (deltaBytes: number, addedTotal: number) => void,
-): Promise<Uint8Array> {
+): Promise<{ bytes: Uint8Array; contentType: string | null }> {
   const res = await fetch(url, { signal });
   if (!res.ok || !res.body) {
     throw new Error(`Media download failed (HTTP ${res.status})`);
   }
   const lenHeader = res.headers.get('content-length');
+  const contentType = res.headers.get('content-type');
   const expected = lenHeader ? Number(lenHeader) : 0;
   if (expected > 0) onChunk(0, expected);
 
@@ -130,13 +180,35 @@ async function fetchBytesWithProgress(
     out.set(c, offset);
     offset += c.byteLength;
   }
-  return out;
+  return { bytes: out, contentType };
+}
+
+function refineMimeAndExt(
+  clip: ExtractedClip,
+  contentType: string | null,
+): { kind: MediaKind; mimeType: string; ext: string } {
+  const ct = (contentType || '').split(';')[0].trim().toLowerCase();
+  if (ct === 'image/png') return { kind: 'image', mimeType: ct, ext: 'png' };
+  if (ct === 'image/webp') return { kind: 'image', mimeType: ct, ext: 'webp' };
+  if (ct === 'image/gif') return { kind: 'image', mimeType: ct, ext: 'gif' };
+  if (ct === 'image/jpeg' || ct === 'image/jpg') return { kind: 'image', mimeType: 'image/jpeg', ext: 'jpg' };
+  if (ct === 'image/avif') return { kind: 'image', mimeType: ct, ext: 'avif' };
+  if (ct === 'video/webm') return { kind: 'video', mimeType: ct, ext: 'webm' };
+  if (ct === 'video/quicktime') return { kind: 'video', mimeType: ct, ext: 'mov' };
+  if (ct === 'audio/mpeg') return { kind: 'audio', mimeType: ct, ext: 'mp3' };
+  if (ct === 'audio/ogg') return { kind: 'audio', mimeType: ct, ext: 'ogg' };
+  if (ct === 'audio/wav' || ct === 'audio/x-wav') return { kind: 'audio', mimeType: 'audio/wav', ext: 'wav' };
+  if (ct === 'audio/webm') return { kind: 'audio', mimeType: ct, ext: 'webm' };
+  if (ct === 'audio/mp4' || ct === 'audio/x-m4a') return { kind: 'audio', mimeType: 'audio/mp4', ext: 'm4a' };
+  return { kind: clip.kind, mimeType: clip.mimeType, ext: clip.ext };
 }
 
 async function prepareClip(rawInput: string) {
   const canonical = canonicalize(rawInput);
   if (!canonical) {
-    showError('Paste a public video link from X, Instagram, Reddit, or Pinterest.');
+    showError(
+      'Paste a public link from X, Instagram, Reddit, Pinterest, YouTube, TikTok, Facebook, Threads, Bluesky, Vimeo, Twitch, Snapchat, Dailymotion, LinkedIn, Streamable, Imgur, Tumblr, Giphy, Tenor, SoundCloud, Bilibili, Rumble, or Kick.',
+    );
     return;
   }
 
@@ -144,23 +216,24 @@ async function prepareClip(rawInput: string) {
   const controller = new AbortController();
   activeController = controller;
 
+  const requestedFormat = selectedFormat;
   clearError();
   revokePreviousClips();
   urlInput.value = canonical;
   setBusy(true);
-  setProgress('Extracting video…', null);
+  setProgress('Extracting media…', null);
 
   const t0 = performance.now();
   try {
     const res = await fetch('/api/extract', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: canonical }),
+      body: JSON.stringify({ url: canonical, format: requestedFormat }),
       signal: controller.signal,
     });
     const data = (await res.json()) as ExtractResponse;
     if (!res.ok || !data.clips || data.clips.length === 0) {
-      throw new Error(data.error || 'Could not extract a compatible video.');
+      throw new Error(data.error || 'Could not extract compatible media.');
     }
 
     let downloadedBytes = 0;
@@ -183,42 +256,91 @@ async function prepareClip(rawInput: string) {
 
     setProgress('Downloading…', 5);
 
-    // Download all clips (and Reddit video + audio tracks) in parallel.
     const prepared: ReadyClip[] = await Promise.all(
       data.clips.map(async (clip, index) => {
-        const videoProxy = streamProxyUrl(clip.videoUrl, clip.platform);
         let finalBytes: Uint8Array;
+        let kind: MediaKind = clip.kind;
+        let mimeType = clip.mimeType;
+        let ext = clip.ext;
 
-        if (clip.audioUrl) {
+        if (clip.isHls) {
+          const hlsMod = await import('./hlsLoader');
+          const resHls = await hlsMod.downloadAndRemuxHls(
+            clip.videoUrl,
+            clip.platform,
+            requestedFormat,
+            controller.signal,
+            (pct) => setProgress(`Assembling stream… ${pct}%`, pct),
+            clip.width,
+            clip.height,
+          );
+          finalBytes = resHls.bytes;
+          mimeType = resHls.mimeType;
+          ext = resHls.ext;
+          kind = ext === 'm4a' ? 'audio' : 'video';
+        } else if (clip.audioUrl && clip.ext === 'mp4') {
+          const videoProxy = streamProxyUrl(clip.videoUrl, clip.platform);
           const audioProxy = streamProxyUrl(clip.audioUrl, clip.platform);
-          const [videoBytes, audioBytes, muxMod] = await Promise.all([
+          const [videoRes, audioRes, muxMod] = await Promise.all([
             fetchBytesWithProgress(videoProxy, controller.signal, onChunk),
             fetchBytesWithProgress(audioProxy, controller.signal, onChunk),
-            import('./redditMuxer'),
+            import('./mp4Muxer'),
           ]);
           setProgress('Combining video & audio…', 99);
-          const vBuf = videoBytes.buffer.slice(videoBytes.byteOffset, videoBytes.byteOffset + videoBytes.byteLength) as ArrayBuffer;
-          const aBuf = audioBytes.buffer.slice(audioBytes.byteOffset, audioBytes.byteOffset + audioBytes.byteLength) as ArrayBuffer;
-          finalBytes = await muxMod.muxRedditMp4(vBuf, aBuf);
+          const vBuf = videoRes.bytes.buffer.slice(
+            videoRes.bytes.byteOffset,
+            videoRes.bytes.byteOffset + videoRes.bytes.byteLength,
+          ) as ArrayBuffer;
+          const aBuf = audioRes.bytes.buffer.slice(
+            audioRes.bytes.byteOffset,
+            audioRes.bytes.byteOffset + audioRes.bytes.byteLength,
+          ) as ArrayBuffer;
+          finalBytes = await muxMod.muxMp4(vBuf, aBuf);
+          kind = 'video';
+          mimeType = 'video/mp4';
+          ext = 'mp4';
         } else {
-          finalBytes = await fetchBytesWithProgress(videoProxy, controller.signal, onChunk);
-          repairMp4Ctts(finalBytes);
+          const mediaProxy = streamProxyUrl(clip.videoUrl, clip.platform);
+          const downloaded = await fetchBytesWithProgress(mediaProxy, controller.signal, onChunk);
+          finalBytes = downloaded.bytes;
+          const refined = refineMimeAndExt(clip, downloaded.contentType);
+          kind = refined.kind;
+          mimeType = refined.mimeType;
+          ext = refined.ext;
+
+          if (requestedFormat === 'audio' && kind === 'video' && ext === 'mp4') {
+            setProgress('Extracting audio track…', 99);
+            const muxMod = await import('./mp4Muxer');
+            const mp4Buf = finalBytes.buffer.slice(
+              finalBytes.byteOffset,
+              finalBytes.byteOffset + finalBytes.byteLength,
+            ) as ArrayBuffer;
+            finalBytes = await muxMod.extractAudioFromMp4(mp4Buf);
+            kind = 'audio';
+            mimeType = 'audio/mp4';
+            ext = 'm4a';
+          } else if (kind === 'video' && ext === 'mp4') {
+            repairMp4Ctts(finalBytes);
+          }
         }
 
         const stamp = Date.now().toString(36);
-        const filename = `clipbeam-${clip.platform}-${index + 1}-${stamp}.mp4`;
+        const filename = `clipbeam-${clip.platform}-${index + 1}-${stamp}.${ext}`;
         const arrayBuf = finalBytes.buffer.slice(
           finalBytes.byteOffset,
           finalBytes.byteOffset + finalBytes.byteLength,
         ) as ArrayBuffer;
-        const file = new File([arrayBuf], filename, { type: 'video/mp4' });
+        const file = new File([arrayBuf], filename, { type: mimeType });
         const objectUrl = URL.createObjectURL(file);
         activeObjectUrls.push(objectUrl);
 
         return {
+          kind,
           file,
           objectUrl,
           platform: clip.platform,
+          mimeType,
+          ext,
           width: clip.width,
           height: clip.height,
           elapsedMs: Math.round(performance.now() - t0),
@@ -231,7 +353,7 @@ async function prepareClip(rawInput: string) {
   } catch (err) {
     hideProgress();
     if (err instanceof DOMException && err.name === 'AbortError') return;
-    showError(err instanceof Error ? err.message : 'Couldn’t prepare this clip.');
+    showError(err instanceof Error ? err.message : 'Couldn’t prepare this media.');
   } finally {
     if (activeController === controller) activeController = null;
     setBusy(false);
@@ -259,41 +381,66 @@ function renderClips(clips: ReadyClip[]) {
   resultsEl.innerHTML = '';
 
   clips.forEach((clip, idx) => {
+    const extLabel = clip.ext.toUpperCase();
     const card = document.createElement('div');
     card.className = 'clip-card';
 
-    const videoWrap = document.createElement('div');
-    videoWrap.className = 'clip-video-wrap';
-    const video = document.createElement('video');
-    video.src = clip.objectUrl;
-    video.controls = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    videoWrap.appendChild(video);
-    card.appendChild(videoWrap);
+    const mediaWrap = document.createElement('div');
+    mediaWrap.className = clip.kind === 'audio' ? 'clip-audio-wrap' : 'clip-video-wrap';
+
+    let videoEl: HTMLVideoElement | null = null;
+    let audioEl: HTMLAudioElement | null = null;
+    let imgEl: HTMLImageElement | null = null;
+
+    if (clip.kind === 'video') {
+      videoEl = document.createElement('video');
+      videoEl.src = clip.objectUrl;
+      videoEl.controls = true;
+      videoEl.playsInline = true;
+      videoEl.preload = 'metadata';
+      mediaWrap.appendChild(videoEl);
+    } else if (clip.kind === 'audio') {
+      audioEl = document.createElement('audio');
+      audioEl.src = clip.objectUrl;
+      audioEl.controls = true;
+      audioEl.preload = 'metadata';
+      mediaWrap.appendChild(audioEl);
+    } else {
+      imgEl = document.createElement('img');
+      imgEl.src = clip.objectUrl;
+      imgEl.alt = `${clip.platform} ${extLabel}`;
+      mediaWrap.appendChild(imgEl);
+    }
+    card.appendChild(mediaWrap);
 
     const infoRow = document.createElement('div');
     infoRow.className = 'clip-info';
 
     const title = document.createElement('div');
     title.className = 'clip-title';
-    title.innerHTML = `<span class="ready-dot"></span><span>${clips.length === 1 ? 'Ready to send' : `Clip ${idx + 1}`}</span>`;
+    title.innerHTML = `<span class="ready-dot"></span><span>${clips.length === 1 ? 'Ready to send' : `Item ${idx + 1}`}</span><span class="format-badge">${extLabel}</span>`;
 
     const meta = document.createElement('div');
     meta.className = 'clip-meta';
     const updateMeta = () => {
       const parts: string[] = [];
-      const dur = formatDuration(video.duration);
+      const dur = videoEl
+        ? formatDuration(videoEl.duration)
+        : audioEl
+          ? formatDuration(audioEl.duration)
+          : '';
       if (dur) parts.push(dur);
-      const w = video.videoWidth || clip.width || 0;
-      const h = video.videoHeight || clip.height || 0;
+      const w = videoEl?.videoWidth || imgEl?.naturalWidth || clip.width || 0;
+      const h = videoEl?.videoHeight || imgEl?.naturalHeight || clip.height || 0;
       if (w && h) parts.push(`${w}×${h}`);
       parts.push(formatBytes(clip.file.size));
       parts.push(`${(clip.elapsedMs / 1000).toFixed(1)}s`);
       meta.textContent = parts.join(' · ');
     };
     updateMeta();
-    video.addEventListener('loadedmetadata', updateMeta);
+    videoEl?.addEventListener('loadedmetadata', updateMeta);
+    audioEl?.addEventListener('loadedmetadata', updateMeta);
+    imgEl?.addEventListener('load', updateMeta);
 
     infoRow.appendChild(title);
     infoRow.appendChild(meta);
@@ -306,10 +453,10 @@ function renderClips(clips: ReadyClip[]) {
       const shareBtn = document.createElement('button');
       shareBtn.type = 'button';
       shareBtn.className = 'primary-pill';
-      shareBtn.textContent = 'Share MP4';
+      shareBtn.textContent = `Share ${extLabel}`;
       shareBtn.addEventListener('click', async () => {
         try {
-          await navigator.share({ files: [clip.file], title: 'ClipBeam video' });
+          await navigator.share({ files: [clip.file], title: `ClipBeam ${extLabel}` });
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') return;
           triggerDownload(clip);
@@ -320,14 +467,14 @@ function renderClips(clips: ReadyClip[]) {
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.className = 'secondary-pill';
-      dlBtn.textContent = 'Save MP4';
+      dlBtn.textContent = `Save ${extLabel}`;
       dlBtn.addEventListener('click', () => triggerDownload(clip));
       actions.appendChild(dlBtn);
     } else {
       const dlBtn = document.createElement('button');
       dlBtn.type = 'button';
       dlBtn.className = 'primary-pill';
-      dlBtn.textContent = 'Download MP4';
+      dlBtn.textContent = `Download ${extLabel}`;
       dlBtn.addEventListener('click', () => triggerDownload(clip));
       actions.appendChild(dlBtn);
     }
@@ -369,7 +516,6 @@ pasteBtn.addEventListener('click', async () => {
   }
 });
 
-// Auto-prepare immediately when a valid link is pasted into the input.
 urlInput.addEventListener('paste', (e) => {
   const pasted = e.clipboardData?.getData('text') ?? '';
   const canon = canonicalize(pasted);
@@ -380,7 +526,7 @@ urlInput.addEventListener('paste', (e) => {
   }
 });
 
-// Support PWA Web Share Target & iOS Shortcuts (?url=... or ?text=...)
+// Support PWA Web Share Target & iOS Shortcuts (?url=... or ?text=...&format=...)
 const params = new URLSearchParams(window.location.search);
 const sharedParam = params.get('url') || params.get('text');
 if (sharedParam) {

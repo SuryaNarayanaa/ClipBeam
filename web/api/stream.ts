@@ -1,12 +1,24 @@
-import { type Platform, isAllowedMediaUrl } from '../lib/postlink';
-import { BROWSER_UA } from '../lib/extractor';
+import { ALL_PLATFORMS, type Platform, isAllowedMediaUrl } from '../lib/postlink';
+import { BROWSER_UA, YT_IOS_UA } from '../lib/extractor';
 
 export const config = {
   runtime: 'edge',
 };
 
 const MAX_BYTES = 64 * 1024 * 1024;
-const VALID_PLATFORMS = new Set<Platform>(['x', 'instagram', 'reddit', 'pinterest']);
+const VALID_PLATFORMS = new Set<Platform>(ALL_PLATFORMS);
+
+function upstreamHeadersFor(platform: Platform): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': platform === 'youtube' ? YT_IOS_UA : BROWSER_UA,
+    'Accept-Encoding': 'identity',
+  };
+  if (platform === 'bilibili') headers['Referer'] = 'https://www.bilibili.com/';
+  else if (platform === 'tiktok') headers['Referer'] = 'https://www.tiktok.com/';
+  else if (platform === 'vimeo') headers['Referer'] = 'https://vimeo.com/';
+  else if (platform === 'dailymotion') headers['Referer'] = 'https://www.dailymotion.com/';
+  return headers;
+}
 
 export default async function handler(req: Request): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -21,17 +33,14 @@ export default async function handler(req: Request): Promise<Response> {
     return new Response('Disallowed media URL', { status: 400 });
   }
 
-  const headers: Record<string, string> = {
-    'User-Agent': BROWSER_UA,
-    'Accept-Encoding': 'identity',
-  };
+  const headers = upstreamHeadersFor(platform);
   const range = req.headers.get('range');
   if (range) headers['Range'] = range;
 
-  // Follow up to 3 HTTPS redirects manually, re-validating the CDN host on each hop.
+  // Follow up to 4 HTTPS redirects manually, re-validating the CDN host on each hop.
   let current = mediaUrl;
   let upstream: Response | null = null;
-  for (let hop = 0; hop <= 3; hop++) {
+  for (let hop = 0; hop <= 4; hop++) {
     if (!isAllowedMediaUrl(current, platform)) {
       return new Response('Disallowed redirect host', { status: 400 });
     }
@@ -62,7 +71,7 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   const outHeaders = new Headers();
-  outHeaders.set('Content-Type', upstream.headers.get('content-type') || 'video/mp4');
+  outHeaders.set('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
   if (lenHeader) outHeaders.set('Content-Length', lenHeader);
   const contentRange = upstream.headers.get('content-range');
   if (contentRange) outHeaders.set('Content-Range', contentRange);

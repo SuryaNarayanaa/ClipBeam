@@ -2,7 +2,7 @@
 
 <img src="docs/assets/clipbeam-icon.jpg" alt="ClipBeam app icon" width="84" height="84">
 
-ClipBeam turns public videos from X, Instagram, Reddit, and Pinterest into MP4s you can send on Android—or right from your browser via **[ClipBeam Web](https://clipbeam-flame.vercel.app)** (`web/`). It also handles animated GIFs from X.
+ClipBeam turns public videos, photos, GIFs, and audio from 20+ major platforms into clean, shareable files on Android—or right from your browser via **[ClipBeam Web](https://clipbeam-flame.vercel.app)** (`web/`).
 
 ## Demo
 
@@ -22,23 +22,46 @@ This 24-second walkthrough shows ClipBeam 0.3.0 preparing a [public Reddit video
 
 The preview shows a frame from the video, its duration, dimensions, and file size. **Or attach via document picker** makes the clip available under the ClipBeam location in Android's document picker.
 
-ClipBeam uses fast native HTTP extraction for X, Instagram, Reddit, and Pinterest (with `yt-dlp` fallback), repairs malformed MP4 `ctts` composition timing box headers, and checks that Android can read the result. Temporary clips stay in private cache and are deleted automatically right after sharing (and whenever a new share starts), leaving zero clutter and zero Downloads or Gallery copies. The receiving app can retain its own copy.
+ClipBeam uses fast native HTTP extraction across all supported platforms (with `yt-dlp` fallback on Android), repairs malformed MP4 `ctts` composition timing box headers, remuxes separate video+audio streams (MP4/WebM) and HLS playlists with zero FFmpeg, extracts lossless M4A audio on demand, and checks that Android can read the result. Temporary files stay in private cache and are deleted automatically right after sharing (and whenever a new share starts), leaving zero clutter and zero Downloads or Gallery copies. The receiving app can retain its own copy.
 
-| Platform | Supported links |
-| --- | --- |
-| X | Public `x.com` and `twitter.com` video and GIF posts |
-| Instagram | Public Reels, video posts, and video carousels, including share links that redirect to the post |
-| Reddit | Public Reddit-hosted videos from post links, Reddit share links, and `v.redd.it` links |
-| Pinterest | Public video Pins, including `pin.it` links that redirect to a Pin |
+### Supported Platforms
 
-The Lite build uses public, non-live MP4 streams, preferring H.264 up to 720p. It handles up to four clips per post with a 64 MiB limit per clip. Compatible separate Reddit audio and video tracks are combined on Android. Downloads require a compatible public stream. Photo posts and Pins without video are unsupported. If a share link fails, open it and copy the full post address.
+| Platform | Supported links | Supported media |
+| --- | --- | --- |
+| **YouTube** | `youtube.com/watch`, `/shorts`, `/embed`, `music.youtube.com`, `youtu.be` | MP4 (720p / HD), WebM (VP9+Opus), Audio (M4A / Opus) |
+| **TikTok** | `tiktok.com/@user/video` & `/photo`, `vm.tiktok.com`, `vt.tiktok.com`, `/t/` | MP4 video, photo slideshows, audio (MP3/M4A) |
+| **X (Twitter)** | `x.com`, `twitter.com`, `mobile.*`, `vxtwitter.com`, `fxtwitter.com`, `fixupx.com` | MP4 video, animated GIFs, photos (JPG/PNG/WebP) |
+| **Instagram** | `instagram.com/reel`, `/p`, `/tv`, `/share/*` | Reels, videos, photos, mixed carousels |
+| **Reddit** | `reddit.com/comments`, `/gallery`, `/r/*/s/*`, `redd.it`, `v.redd.it`, `i.redd.it` | DASH video+audio MP4, audio-only M4A, images, GIFs, galleries |
+| **Facebook** | `facebook.com/watch`, `/reel`, `/videos`, `/share/*`, `fb.watch` | MP4 video (SD/HD), photos |
+| **Threads** | `threads.net`, `threads.com` posts | MP4 video, photos, carousels |
+| **Bluesky** | `bsky.app/profile/*/post/*` | Direct MP4 video, photos (JPG/PNG/WebP), embedded GIFs |
+| **Pinterest** | `pinterest.*` (40+ regional domains), `pin.it` | MP4 & HLS video Pins, Story Pins, image Pins |
+| **Vimeo** | `vimeo.com`, `player.vimeo.com` (public & unlisted hash links) | Progressive MP4 & HLS video |
+| **Twitch** | `clips.twitch.tv`, `twitch.tv/*/clip/*`, `twitch.tv/videos/*` | MP4 clips (720p / HD) & VODs (`yt-dlp`) |
+| **Snapchat** | `snapchat.com/spotlight/*`, `/p/*`, `/t/*`, `t.snapchat.com` | Spotlight MP4 video & Snap images |
+| **Dailymotion** | `dailymotion.com/video/*`, `dai.ly/*` | MP4 & HLS video |
+| **LinkedIn** | `linkedin.com/posts/*`, `/feed/update/*` | MP4 video & post images |
+| **Streamable** | `streamable.com/*` | MP4 video |
+| **Imgur** | `imgur.com/gallery/*`, `/a/*`, `i.imgur.com/*` | MP4, GIF, JPG, PNG, WebP albums & direct media |
+| **Tumblr** | `tumblr.com/<blog>/<id>`, `<blog>.tumblr.com/post/<id>` | MP4 video, GIFs, photos |
+| **Giphy & Tenor** | `giphy.com`, `media*.giphy.com`, `tenor.com`, `media*.tenor.com` | MP4 & native GIF |
+| **SoundCloud** | `soundcloud.com/<artist>/<track>`, `on.soundcloud.com` | Audio (MP3 / OGG) |
+| **Bilibili** | `bilibili.com/video/BV*`, `/av*`, `b23.tv/*` | MP4 video |
+| **Rumble & Kick** | `rumble.com/*.html`, `/embed/*`, `kick.com/*/clips/*`, `/videos/*` | MP4, WebM, & HLS clips |
 
-## Install ClipBeam 0.4.0 Lite
+### Supported Formats
 
-[Download ClipBeam-0.4.0-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.4.0-lite/ClipBeam-0.4.0-lite.apk) (or grab the rolling CI build from [Latest Build](https://github.com/SuryaNarayanaa/ClipBeam/releases/tag/latest)) for Android 8.0 or later on arm64 or x86_64. Open the APK on your device and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
+- **Video:** MP4 (H.264/AAC — `MP4 720p` default or `HD / Best`), WebM (VP9/Opus), QuickTime MOV, plus HLS (`.m3u8` fMP4 & MPEG-TS) and DASH (`.mpd`) remuxed directly to MP4/WebM with zero FFmpeg.
+- **Audio:** M4A (AAC), MP3, OGG/Opus, WAV — including lossless **Audio** extraction (`.m4a`) from any MP4 video.
+- **Images & Animation:** GIF, JPEG, PNG, WebP, AVIF (up to 4 items per post/carousel/gallery, 64 MiB limit per item; on Android, images and GIFs are also copied to the clipboard on auto-share).
+
+## Install ClipBeam 0.5.0 Lite
+
+[Download ClipBeam-0.5.0-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.5.0-lite/ClipBeam-0.5.0-lite.apk) (or grab the rolling CI build from [Latest Build](https://github.com/SuryaNarayanaa/ClipBeam/releases/tag/latest)) for Android 8.0 or later on arm64 or x86_64. Open the APK on your device and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
 
 ```powershell
-adb install -r .\ClipBeam-0.4.0-lite.apk
+adb install -r .\ClipBeam-0.5.0-lite.apk
 ```
 
 Every push to `main` and every `v*` tag automatically runs the JVM test suite and builds/publishes the latest APK via GitHub Actions ([build-release.yml](.github/workflows/build-release.yml)). This APK is debug-signed; an existing install must use the same signing key for an in-place update.
@@ -49,7 +72,7 @@ Use JDK 17, Gradle 8.14, and Android SDK Platform 35 with Build Tools 35.0.0. Se
 
 ```powershell
 gradle :app:assembleDebug
-Copy-Item .\app\build\outputs\apk\debug\app-debug.apk .\ClipBeam-0.4.0-lite.apk
+Copy-Item .\app\build\outputs\apk\debug\app-debug.apk .\ClipBeam-0.5.0-lite.apk
 ```
 
 The default build includes arm64 and x86_64. Add `-PclipAbi=arm64-v8a` for an arm64-only APK. Run the JVM URL and document-picker tests with `bash tests/run.sh`.

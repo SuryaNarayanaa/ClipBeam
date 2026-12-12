@@ -7,12 +7,12 @@
     <title>ClipBeam — Send the video, not the link</title>
     <meta
       name="description"
-      content="Turn public X, Instagram, Reddit, and Pinterest video posts into clean, shareable MP4s in seconds. Free, open source, zero storage clutter."
+      content="Turn public videos, photos, GIFs, and audio from YouTube, X, Instagram, TikTok, Reddit, Pinterest, Facebook, Threads, Bluesky, Vimeo, Twitch, and more into clean shareable files in seconds."
     />
-    <meta property="og:title" content="ClipBeam — Send the video, not the link" />
+    <meta property="og:title" content="ClipBeam — Send the media, not the link" />
     <meta
       property="og:description"
-      content="Turn public X, Instagram, Reddit, and Pinterest links into playable MP4s ready for WhatsApp, iMessage, and Telegram."
+      content="Turn public links from 20+ platforms into playable MP4, WebM, M4A, MP3, GIF, and image files ready for WhatsApp, iMessage, and Telegram."
     />
     <meta property="og:image" content="/clipbeam-demo-poster.png" />
     <link rel="icon" type="image/jpeg" href="/icon.jpg" />
@@ -42,9 +42,9 @@
             <span class="dot"></span>
             <span>Open source · Zero tracking · Zero clutter</span>
           </div>
-          <h1>Send the video, not the link.</h1>
+          <h1>Send the media, not the link.</h1>
           <p class="hero-sub">
-            Turn any public X, Instagram, Reddit, or Pinterest video into a clean MP4 ready to share in seconds.
+            Turn public videos, photos, GIFs, and audio from YouTube, TikTok, X, Instagram, Reddit, Bluesky, Twitch, Vimeo, and 15+ more platforms into clean files ready to share in seconds.
           </p>
 
           <div class="tool-card" id="app">
@@ -54,22 +54,45 @@
                   id="url-input"
                   type="url"
                   inputmode="url"
-                  placeholder="Paste a public X, Instagram, Reddit, or Pinterest link"
-                  aria-label="Public video link"
+                  placeholder="Paste a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky…"
+                  aria-label="Public media link"
                   spellcheck="false"
                 />
                 <button type="button" id="paste-btn" class="ghost-btn" title="Paste from clipboard">
                   Paste
                 </button>
               </div>
-              <button type="submit" id="prepare-btn" class="primary-pill">Prepare clip</button>
+              <button type="submit" id="prepare-btn" class="primary-pill">Prepare media</button>
             </form>
 
+            <div class="format-bar" role="group" aria-label="Output format preference">
+              <span class="format-label">Format</span>
+              <div class="format-pills">
+                <button type="button" class="format-pill active" data-format="auto" aria-pressed="true">MP4 720p</button>
+                <button type="button" class="format-pill" data-format="hd" aria-pressed="false">HD / Best</button>
+                <button type="button" class="format-pill" data-format="webm" aria-pressed="false">WebM</button>
+                <button type="button" class="format-pill" data-format="audio" aria-pressed="false">Audio (M4A/MP3)</button>
+                <button type="button" class="format-pill" data-format="gif" aria-pressed="false">GIF</button>
+              </div>
+            </div>
+
             <div class="platform-row" aria-label="Supported platforms">
-              <span class="chip">X &amp; GIFs</span>
-              <span class="chip">Instagram Reels</span>
-              <span class="chip">Reddit + Audio</span>
-              <span class="chip">Pinterest Pins</span>
+              <span class="chip">YouTube &amp; Shorts</span>
+              <span class="chip">TikTok</span>
+              <span class="chip">X &amp; Photos</span>
+              <span class="chip">Instagram &amp; Threads</span>
+              <span class="chip">Reddit &amp; Galleries</span>
+              <span class="chip">Facebook</span>
+              <span class="chip">Bluesky</span>
+              <span class="chip">Pinterest</span>
+              <span class="chip">Vimeo</span>
+              <span class="chip">Twitch Clips</span>
+              <span class="chip">Snapchat</span>
+              <span class="chip">Dailymotion</span>
+              <span class="chip">LinkedIn</span>
+              <span class="chip">Imgur · Giphy · Tenor</span>
+              <span class="chip">SoundCloud</span>
+              <span class="chip">Tumblr · Streamable · Bilibili · Rumble · Kick</span>
             </div>
 
             <div id="progress-wrap" class="progress-wrap hidden" role="status" aria-live="polite">
@@ -118,18 +141,18 @@
           <div class="android-card">
             <div class="android-top">
               <div>
-                <div class="eyebrow">ClipBeam 0.4.0 Lite for Android</div>
+                <div class="eyebrow">ClipBeam 0.5.0 Lite for Android</div>
                 <h2>Native speed, straight from your Share Sheet</h2>
                 <p class="android-sub">
-                  Share directly from X, Instagram, Reddit, or Pinterest to ClipBeam and jump straight into WhatsApp or Telegram. Runs directly from your phone’s connection with automatic <code>yt-dlp</code> fallback and auto-deletes temporary clips right after sharing.
+                  Share directly from 20+ platforms to ClipBeam and jump straight into WhatsApp or Telegram—video (MP4, WebM, MOV), audio (M4A, MP3, OGG), GIFs, and photos. Runs directly from your phone’s connection with automatic <code>yt-dlp</code> fallback and auto-deletes temporary files right after sharing.
                 </p>
               </div>
               <div class="android-actions">
                 <a
                   class="primary-pill"
-                  href="https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.4.0-lite/ClipBeam-0.4.0-lite.apk"
+                  href="https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.5.0-lite/ClipBeam-0.5.0-lite.apk"
                 >
-                  Download APK (v0.4.0)
+                  Download APK (v0.5.0)
                 </a>
                 <a
                   class="secondary-pill"

@@ -19,7 +19,7 @@ import java.util.UUID;
 public final class ClipDocuments extends DocumentsProvider {
     private static final String ROOT = "prepared";
     private static final String DIR = "picked-clips";
-    private static final String MIME = "video/mp4";
+    private static final String ROOT_MIMES = "video/*\nimage/*\naudio/*";
     private static final String[] ROOT_COLS = {Root.COLUMN_ROOT_ID, Root.COLUMN_FLAGS,
             Root.COLUMN_TITLE, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_MIME_TYPES, Root.COLUMN_ICON};
     private static final String[] DOC_COLS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_FLAGS,
@@ -29,12 +29,13 @@ public final class ClipDocuments extends DocumentsProvider {
         File dir = new File(context.getCacheDir(), DIR);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("No staging directory");
         File temp = File.createTempFile("staging-", ".tmp", dir);
-        String label = String.format(Locale.ROOT, "ClipBeam-clip-%d-%s.mp4",
-                System.currentTimeMillis(), UUID.randomUUID().toString().substring(0, 8));
+        String ext = PickerClip.extensionOf(source.getName());
+        String label = String.format(Locale.ROOT, "ClipBeam-clip-%d-%s.%s",
+                System.currentTimeMillis(), UUID.randomUUID().toString().substring(0, 8), ext);
         File output = new File(dir, label);
         try {
             Files.copy(source.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            if (!temp.renameTo(output)) throw new IOException("Could not prepare clip for picker");
+            if (!temp.renameTo(output)) throw new IOException("Could not prepare media for picker");
         } finally {
             temp.delete();
         }
@@ -57,7 +58,7 @@ public final class ClipDocuments extends DocumentsProvider {
         MatrixCursor c = new MatrixCursor(projection == null ? ROOT_COLS : projection);
         c.newRow().add(Root.COLUMN_ROOT_ID, ROOT).add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY)
                 .add(Root.COLUMN_TITLE, "ClipBeam").add(Root.COLUMN_DOCUMENT_ID, ROOT)
-                .add(Root.COLUMN_MIME_TYPES, MIME).add(Root.COLUMN_ICON, R.mipmap.ic_launcher);
+                .add(Root.COLUMN_MIME_TYPES, ROOT_MIMES).add(Root.COLUMN_ICON, R.mipmap.ic_launcher);
         return c;
     }
 
@@ -102,7 +103,8 @@ public final class ClipDocuments extends DocumentsProvider {
 
     private static void addFile(MatrixCursor c, File f) {
         c.newRow().add(Document.COLUMN_DOCUMENT_ID, f.getName()).add(Document.COLUMN_FLAGS, 0)
-                .add(Document.COLUMN_DISPLAY_NAME, f.getName()).add(Document.COLUMN_MIME_TYPE, MIME)
+                .add(Document.COLUMN_DISPLAY_NAME, f.getName())
+                .add(Document.COLUMN_MIME_TYPE, PickerClip.mimeTypeForName(f.getName()))
                 .add(Document.COLUMN_SIZE, f.length()).add(Document.COLUMN_LAST_MODIFIED, f.lastModified());
     }
 }

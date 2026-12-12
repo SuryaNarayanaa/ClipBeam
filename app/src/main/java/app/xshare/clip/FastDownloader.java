@@ -17,12 +17,12 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Parallel native HTTP downloader for ClipBeam's fast path.
- * Downloads multi-clip posts and Reddit video+audio tracks concurrently with 128 KiB buffers
- * and strict HTTPS/host + size enforcement.
+ * Downloads multi-item posts and separate video+audio tracks concurrently with 128 KiB buffers
+ * and strict HTTPS/host + size enforcement across all supported formats.
  */
 final class FastDownloader {
     private static final int BUFFER_BYTES = 128 * 1024;
-    private static final int MAX_REDIRECTS = 3;
+    private static final int MAX_REDIRECTS = 4;
 
     interface ProgressListener {
         void onProgress(long downloadedBytes, long totalBytes);
@@ -31,10 +31,16 @@ final class FastDownloader {
     static final class DownloadedClip {
         final File video;
         final File audio;
+        final String kind;
+        final String mimeType;
+        final String ext;
 
-        DownloadedClip(File video, File audio) {
+        DownloadedClip(File video, File audio, String kind, String mimeType, String ext) {
             this.video = video;
             this.audio = audio;
+            this.kind = kind;
+            this.mimeType = mimeType;
+            this.ext = ext;
         }
     }
 
@@ -105,15 +111,28 @@ final class FastDownloader {
             long maxBytes,
             ExecutorService pool,
             ProgressListener agg) throws IOException {
+        if (item.isHls) {
+            throw new IOException("HLS stream delegated to yt-dlp");
+        }
         String prefix = String.format(Locale.ROOT, "clip-%02d", index);
-        File videoFile = new File(batchDir, prefix + ".mp4");
+        String ext = (item.ext != null && !item.ext.isEmpty()) ? item.ext : "mp4";
+        File primaryFile = new File(batchDir, prefix + "." + ext);
+
         if (item.audioUrl == null) {
-            downloadFile(item.videoUrl, item.platform, videoFile, maxBytes, agg);
-            return new DownloadedClip(videoFile, null);
+            String ct = downloadFile(item.videoUrl, item.platform, primaryFile, maxBytes, agg);
+            String[] refined = refineType(item.kind, item.mimeType, ext, ct);
+            if (!refined[2].equals(ext)) {
+                File renamed = new File(batchDir, prefix + "." + refined[2]);
+                if (primaryFile.renameTo(renamed)) {
+                    primaryFile = renamed;
+                }
+            }
+            return new DownloadedClip(primaryFile, null, refined[0], refined[1], refined[2]);
         }
 
-        // Reddit: download video and audio concurrently over the warm HTTP/2 connection.
-        File audioFile = new File(batchDir, prefix + ".m4a");
+        // Separate video + audio tracks (Reddit DASH, YouTube adaptive MP4/WebM): download concurrently.
+        String audioExt = "webm".equals(ext) ? "weba" : "m4a";
+        File audioFile = new File(batchDir, prefix + "." + audioExt);
         Callable<Boolean> audioTask = () -> {
             try {
                 downloadFile(item.audioUrl, item.platform, audioFile, maxBytes, agg);
@@ -124,7 +143,7 @@ final class FastDownloader {
             }
         };
         Future<Boolean> audioFuture = pool.submit(audioTask);
-        downloadFile(item.videoUrl, item.platform, videoFile, maxBytes, agg);
+        downloadFile(item.videoUrl, item.platform, primaryFile, maxBytes, agg);
         boolean hasAudio = false;
         try {
             hasAudio = Boolean.TRUE.equals(audioFuture.get());
@@ -134,15 +153,37 @@ final class FastDownloader {
         } catch (ExecutionException ignored) {
             audioFile.delete();
         }
-        if (hasAudio && videoFile.length() + audioFile.length() > maxBytes) {
+        if (hasAudio && primaryFile.length() + audioFile.length() > maxBytes) {
             audioFile.delete();
-            videoFile.delete();
+            primaryFile.delete();
             throw new IOException("Combined video and audio exceeds size limit");
         }
-        return new DownloadedClip(videoFile, hasAudio ? audioFile : null);
+        return new DownloadedClip(primaryFile, hasAudio ? audioFile : null, item.kind, item.mimeType, ext);
     }
 
-    private static void downloadFile(
+    private static String[] refineType(String kind, String mime, String ext, String contentType) {
+        if (contentType != null && !contentType.isEmpty()) {
+            String ct = contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+            switch (ct) {
+                case "image/png": return new String[]{"image", ct, "png"};
+                case "image/webp": return new String[]{"image", ct, "webp"};
+                case "image/gif": return new String[]{"image", ct, "gif"};
+                case "image/jpeg": case "image/jpg": return new String[]{"image", "image/jpeg", "jpg"};
+                case "image/avif": return new String[]{"image", ct, "avif"};
+                case "video/webm": return new String[]{"video", ct, "webm"};
+                case "video/quicktime": return new String[]{"video", ct, "mov"};
+                case "audio/mpeg": return new String[]{"audio", ct, "mp3"};
+                case "audio/ogg": return new String[]{"audio", ct, "ogg"};
+                case "audio/wav": case "audio/x-wav": return new String[]{"audio", "audio/wav", "wav"};
+                case "audio/webm": return new String[]{"audio", ct, "webm"};
+                case "audio/mp4": case "audio/x-m4a": return new String[]{"audio", "audio/mp4", "m4a"};
+                default: break;
+            }
+        }
+        return new String[]{kind, mime, ext};
+    }
+
+    private static String downloadFile(
             URI url,
             String platform,
             File dest,
@@ -156,8 +197,14 @@ final class FastDownloader {
                 throw new IOException("Disallowed media host");
             }
             conn = ClipSource.open(current, 8000, 15000);
-            conn.setRequestProperty("User-Agent", ClipSource.BROWSER_UA);
+            conn.setRequestProperty("User-Agent",
+                    "youtube".equals(platform) ? ClipSource.YT_IOS_UA : ClipSource.BROWSER_UA);
             conn.setRequestProperty("Accept-Encoding", "identity");
+            if ("bilibili".equals(platform)) conn.setRequestProperty("Referer", "https://www.bilibili.com/");
+            else if ("tiktok".equals(platform)) conn.setRequestProperty("Referer", "https://www.tiktok.com/");
+            else if ("vimeo".equals(platform)) conn.setRequestProperty("Referer", "https://vimeo.com/");
+            else if ("dailymotion".equals(platform)) conn.setRequestProperty("Referer", "https://www.dailymotion.com/");
+
             status = conn.getResponseCode();
             if (status >= 300 && status < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -182,6 +229,7 @@ final class FastDownloader {
             agg.onProgress(0, contentLength);
         }
 
+        String contentType = conn.getContentType();
         boolean ok = false;
         try (InputStream in = conn.getInputStream();
              FileOutputStream out = new FileOutputStream(dest)) {
@@ -201,5 +249,6 @@ final class FastDownloader {
         } finally {
             if (!ok) dest.delete();
         }
+        return contentType;
     }
 }

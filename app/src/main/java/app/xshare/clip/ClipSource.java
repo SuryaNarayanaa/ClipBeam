@@ -13,6 +13,7 @@ import java.util.zip.GZIPInputStream;
 final class ClipSource {
     static final String BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    static final String YT_IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
     private static final String REDDIT_CDN = "https://v.redd.it";
     private static final String DASH_PLAYLIST = "/DASHPlaylist.mpd";
     private static final Pattern PIN_REDIRECT = Pattern.compile("/url_shortener/[A-Za-z0-9]{1,32}/redirect/?");
@@ -22,9 +23,9 @@ final class ClipSource {
     private ClipSource() {}
 
     static URI resolve(URI link) throws IOException {
-        String platform = link.getHost();
-        for (int hops = 0; hops < 5; hops++) {
-            if (!PostLink.isShareLink(link) && !link.getHost().equals("api.pinterest.com")) return link;
+        String initialPlatform = PostLink.platformForCanonical(link);
+        for (int hops = 0; hops < 6; hops++) {
+            if (!PostLink.isShareLink(link) && !"api.pinterest.com".equals(link.getHost())) return link;
             HttpURLConnection connection = open(link, 8000, 10000);
             connection.setRequestProperty("User-Agent", BROWSER_UA);
             int response = connection.getResponseCode();
@@ -32,7 +33,7 @@ final class ClipSource {
             drainQuietly(connection);
             if (response < 300 || response >= 400 || location == null) break;
             URI redirect = link.resolve(location);
-            if (platform.equals("pin.it") && PostLink.httpsHost(redirect).equals("api.pinterest.com")
+            if ("pinterest".equals(initialPlatform) && PostLink.httpsHost(redirect).equals("api.pinterest.com")
                     && PIN_REDIRECT.matcher(redirect.getRawPath()).matches()) {
                 link = redirect;
                 continue;
@@ -40,42 +41,45 @@ final class ClipSource {
             String canonical = PostLink.canonicalUrl(redirect);
             if (canonical == null) break;
             URI next = URI.create(canonical);
-            if (!samePlatform(platform, next.getHost())) break;
+            if (!samePlatform(initialPlatform, next)) break;
             link = next;
         }
         throw new IOException("Could not resolve the post's share link");
     }
 
-    private static boolean samePlatform(String platform, String destination) {
-        if (platform.equals(destination)) return true;
-        return (platform.equals("pin.it") && destination.equals("www.pinterest.com"))
-                || (platform.equals("www.reddit.com") && destination.equals("v.redd.it"));
+    private static boolean samePlatform(String initialPlatform, URI destination) {
+        if (initialPlatform == null) return false;
+        return initialPlatform.equals(PostLink.platformForCanonical(destination));
     }
 
     static URI redditManifest(URI post) throws IOException {
-        if (post.getHost().equals("v.redd.it")) {
+        if ("i.redd.it".equals(post.getHost())) return null;
+        if ("v.redd.it".equals(post.getHost())) {
             String path = post.getRawPath().replaceFirst("/$", "");
             return URI.create(REDDIT_CDN + path + DASH_PLAYLIST);
         }
         String id = PostLink.redditPostId(post.getRawPath());
-        if (id == null) throw new IOException("Missing Reddit post ID");
+        if (id == null) return null;
 
-        // The public player exposes the video's manifest without needing Reddit's JSON API.
         HttpURLConnection connection = open(URI.create("https://www.reddit.com/mediaembed/" + id), 8000, 10000);
         connection.setRequestProperty("User-Agent", BROWSER_UA);
         connection.setRequestProperty("Accept-Encoding", "gzip");
+        int status = connection.getResponseCode();
+        if (status != 200) {
+            drainQuietly(connection);
+            return null;
+        }
         try (InputStream body = decodedStream(connection)) {
             ByteArrayOutputStream page = new ByteArrayOutputStream(16384);
             byte[] buffer = new byte[8192];
             int count;
             while (page.size() < 256 * 1024 && (count = body.read(buffer)) != -1) {
                 page.write(buffer, 0, count);
-                // Fast early check: data-mpd-url usually appears within the first ~2 KB.
                 String text = new String(page.toByteArray(), StandardCharsets.UTF_8);
                 URI manifest = parseRedditManifestAttr(text);
                 if (manifest != null) return manifest;
             }
-            throw new IOException("Reddit's player did not expose a video manifest");
+            return null;
         }
     }
 
