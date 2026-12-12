@@ -38,7 +38,10 @@ public final class ClipDocuments extends DocumentsProvider {
         } finally {
             temp.delete();
         }
-        prune(context);
+        File[] existing = dir.listFiles();
+        if (existing != null) {
+            for (File f : existing) if (!f.equals(output)) f.delete();
+        }
         return output;
     }
 

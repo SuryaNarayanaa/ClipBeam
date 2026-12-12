@@ -22,7 +22,7 @@ This 24-second walkthrough shows ClipBeam 0.3.0 preparing a [public Reddit video
 
 The preview shows a frame from the video, its duration, dimensions, and file size. **Or attach via document picker** makes the clip available under the ClipBeam location in Android's document picker.
 
-ClipBeam repairs malformed MP4 `ctts` composition timing box headers and checks that Android can read the result. It stores temporary clips in private cache and prunes batches older than an hour at launch. ClipBeam makes zero Downloads or Gallery copies. The receiving app can retain its own copy.
+ClipBeam uses fast native HTTP extraction for X, Instagram, Reddit, and Pinterest (with `yt-dlp` fallback), repairs malformed MP4 `ctts` composition timing box headers, and checks that Android can read the result. Temporary clips stay in private cache and are deleted automatically right after sharing (and whenever a new share starts), leaving zero clutter and zero Downloads or Gallery copies. The receiving app can retain its own copy.
 
 | Platform | Supported links |
 | --- | --- |
@@ -33,23 +33,23 @@ ClipBeam repairs malformed MP4 `ctts` composition timing box headers and checks 
 
 The Lite build uses public, non-live MP4 streams, preferring H.264 up to 720p. It handles up to four clips per post with a 64 MiB limit per clip. Compatible separate Reddit audio and video tracks are combined on Android. Downloads require a compatible public stream. Photo posts and Pins without video are unsupported. If a share link fails, open it and copy the full post address.
 
-## Install ClipBeam 0.3.0 Lite
+## Install ClipBeam 0.4.0 Lite
 
-[Download ClipBeam-0.3.0-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.3.0-lite/ClipBeam-0.3.0-lite.apk) for Android 8.0 or later on arm64 or x86_64. Open the APK on your device and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
+[Download ClipBeam-0.4.0-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.4.0-lite/ClipBeam-0.4.0-lite.apk) (or grab the rolling CI build from [Latest Build](https://github.com/SuryaNarayanaa/ClipBeam/releases/tag/latest)) for Android 8.0 or later on arm64 or x86_64. Open the APK on your device and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
 
 ```powershell
-adb install -r .\ClipBeam-0.3.0-lite.apk
+adb install -r .\ClipBeam-0.4.0-lite.apk
 ```
 
-This APK is debug-signed. An existing install must use the same signing key for an in-place update.
+Every push to `main` and every `v*` tag automatically runs the JVM test suite and builds/publishes the latest APK via GitHub Actions ([build-release.yml](.github/workflows/build-release.yml)). This APK is debug-signed; an existing install must use the same signing key for an in-place update.
 
 ## Build from source
 
-Use JDK 17, Gradle 8.9, and Android SDK Platform 35 with Build Tools 35.0.0. Set `ANDROID_HOME` or select the SDK in Android Studio.
+Use JDK 17, Gradle 8.14, and Android SDK Platform 35 with Build Tools 35.0.0. Set `ANDROID_HOME` or select the SDK in Android Studio.
 
 ```powershell
 gradle :app:assembleDebug
-Copy-Item .\app\build\outputs\apk\debug\app-debug.apk .\ClipBeam-0.3.0-lite.apk
+Copy-Item .\app\build\outputs\apk\debug\app-debug.apk .\ClipBeam-0.4.0-lite.apk
 ```
 
 The default build includes arm64 and x86_64. Add `-PclipAbi=arm64-v8a` for an arm64-only APK. Run the JVM URL and document-picker tests with `bash tests/run.sh`.

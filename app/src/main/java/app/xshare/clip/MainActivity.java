@@ -20,6 +20,8 @@ import android.graphics.drawable.RippleDrawable;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
@@ -52,9 +54,15 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MainActivity extends Activity {
-    private static final long MAX_AGE = 60 * 60 * 1000L;
+    private static final String TAG = "ClipBeam";
+    private static final long MAX_AGE = 2 * 60 * 1000L;
+    private static final long POST_SHARE_CLEANUP_MS = 90 * 1000L;
     private static final long MAX_BYTES = 64 * 1024 * 1024L;
     private static final String MP4_FORMAT = "b[ext=mp4][protocol=https][vcodec^=avc][height<=720]"
             + "/b[ext=mp4][protocol=https][height<=720]/b[ext=mp4][protocol=https]";
@@ -65,12 +73,30 @@ public final class MainActivity extends Activity {
     private static final String KEY_USE_DEFAULT = "use_default_app";
     private static final String KEY_DEFAULT_PKG = "default_app_pkg";
     private static final String KEY_DEFAULT_LABEL = "default_app_label";
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+
+    // Dedicated pools so cleanup or thumbnail decoding never blocks active network/share work.
+    private static final ExecutorService NET = Executors.newFixedThreadPool(6, r -> {
+        Thread t = new Thread(r, "clipbeam-net");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService THUMB = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "clipbeam-thumb");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ScheduledExecutorService CLEANUP = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "clipbeam-cleanup");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        return t;
+    });
+    private static final AtomicLong JOB_SEQ = new AtomicLong(0);
 
     // Neutral OLED tonal palette (no blue-slate tint, no neon borders)
     private static final int SURFACE_BG = Color.parseColor("#0D0D0F");
     private static final int SURFACE_LOW = Color.parseColor("#17171A");
-    private static final int SURFACE_HIGH = Color.parseColor("#232328");
     private static final int HAIRLINE = Color.parseColor("#27272C");
     private static final int INK_PRIMARY = Color.parseColor("#F5F5F7");
     private static final int INK_SECONDARY = Color.parseColor("#A1A1AA");
@@ -83,8 +109,9 @@ public final class MainActivity extends Activity {
     private static final class ShareReady {
         final File original;
         final File video;
-        final Bitmap thumb;
+        volatile Bitmap thumb;
         final String meta;
+
         ShareReady(File original, File video, Bitmap thumb, String meta) {
             this.original = original;
             this.video = video;
@@ -97,6 +124,7 @@ public final class MainActivity extends Activity {
         final String packageName;
         final String label;
         final Drawable icon;
+
         ShareTarget(String packageName, String label, Drawable icon) {
             this.packageName = packageName;
             this.label = label;
@@ -104,9 +132,13 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private File cache;
     private SharedPreferences prefs;
     private volatile boolean gone;
+    private volatile long activeJobId;
+    private volatile File activeBatchDir;
+    private volatile ScheduledFuture<?> pendingCleanup;
     private boolean busy;
     private boolean autoSendOnReady;
     private ShareReady[] lastPrepared;
@@ -123,11 +155,42 @@ public final class MainActivity extends Activity {
     private TextView defaultAppName;
 
     @Override public void onCreate(Bundle state) {
+        final long createStartNs = System.nanoTime();
         super.onCreate(state);
         cache = new File(getCacheDir(), "x-clips");
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         initDefaultAppPrefs();
-        IO.execute(() -> { prune(); ClipDocuments.prune(getApplicationContext()); });
+
+        // Pre-flight share intent BEFORE constructing the View hierarchy so network DNS/TLS
+        // overlaps Activity creation and transition animation.
+        String earlyCanonical = null;
+        boolean earlyInvalidShare = false;
+        boolean earlyNetworkStarted = false;
+        if (state == null) {
+            Intent intent = getIntent();
+            if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())) {
+                earlyCanonical = PostLink.canonicalize(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
+                if (earlyCanonical != null) {
+                    autoSendOnReady = true;
+                    busy = true;
+                    long jobId = JOB_SEQ.incrementAndGet();
+                    activeJobId = jobId;
+                    final String postToFetch = earlyCanonical;
+                    NET.execute(() -> download(postToFetch, jobId, createStartNs));
+                    earlyNetworkStarted = true;
+                } else {
+                    earlyInvalidShare = true;
+                }
+            }
+        }
+
+        // Prune any leftover temporary clips from earlier sessions after startup settles.
+        final File cacheDir = cache;
+        final android.content.Context appCtx = getApplicationContext();
+        CLEANUP.schedule(() -> {
+            pruneExcept(cacheDir, activeBatchDir);
+            ClipDocuments.prune(appCtx);
+        }, 2, TimeUnit.SECONDS);
 
         Window window = getWindow();
         window.setStatusBarColor(SURFACE_BG);
@@ -191,7 +254,9 @@ public final class MainActivity extends Activity {
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
+        progress.setMax(100);
         progress.setIndeterminateTintList(ColorStateList.valueOf(INK_PRIMARY));
+        progress.setProgressTintList(ColorStateList.valueOf(INK_PRIMARY));
         progress.setVisibility(View.GONE);
         LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(3));
@@ -319,7 +384,7 @@ public final class MainActivity extends Activity {
 
         // Quiet privacy footnote
         TextView footnote = new TextView(this);
-        footnote.setText("Clips stay in private cache and expire automatically. Nothing is saved to Downloads or Gallery.");
+        footnote.setText("Clips are temporary and deleted automatically right after sharing. Nothing is saved to Downloads or Gallery.");
         footnote.setTextSize(12);
         footnote.setLineSpacing(dp(2), 1f);
         footnote.setTextColor(INK_MUTED);
@@ -332,7 +397,14 @@ public final class MainActivity extends Activity {
         refreshDefaultAppUi();
         setContentView(scroll);
 
-        if (state == null) handleShareIntent(getIntent());
+        if (earlyCanonical != null) {
+            url.setText(earlyCanonical);
+            if (earlyNetworkStarted) {
+                enterBusyUi("Preparing clip…");
+            }
+        } else if (earlyInvalidShare) {
+            showStatus("Share a public video from X, Instagram, Reddit, or Pinterest.");
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -467,77 +539,92 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void enterBusyUi(String message) {
+        busy = true;
+        if (url != null) url.setEnabled(false);
+        if (prepare != null) prepare.setEnabled(false);
+        if (results != null) results.removeAllViews();
+        if (progress != null) {
+            progress.setIndeterminate(true);
+            progress.setProgress(0);
+            progress.setVisibility(View.VISIBLE);
+        }
+        if (status != null) showStatus(message);
+    }
+
     private void prepare(CharSequence text, boolean autoSend) {
-        if (busy) return;
         String post = PostLink.canonicalize(text);
         if (post == null) {
             showStatus("Paste a public video link from X, Instagram, Reddit, or Pinterest.");
             return;
         }
+        final long startNs = System.nanoTime();
+        long jobId = JOB_SEQ.incrementAndGet();
+        activeJobId = jobId;
         autoSendOnReady = autoSend;
         lastPrepared = null;
-        results.removeAllViews();
-        busy = true;
-        url.setEnabled(false);
-        prepare.setEnabled(false);
-        progress.setVisibility(View.VISIBLE);
-        showStatus("Preparing clip…");
-        IO.execute(() -> download(post));
+
+        enterBusyUi("Preparing clip…");
+        NET.execute(() -> download(post, jobId, startNs));
     }
 
-    private void download(String post) {
-        File batch = new File(cache, UUID.randomUUID().toString());
+    private void prewarmCdn(String canonicalPost) {
         try {
+            String host = URI.create(canonicalPost).getHost();
+            if ("x.com".equals(host)) {
+                NET.execute(() -> ClipSource.prewarm("https://video.twimg.com/"));
+            } else if ("www.reddit.com".equals(host) || "v.redd.it".equals(host)) {
+                NET.execute(() -> ClipSource.prewarm("https://v.redd.it/"));
+            } else if ("pin.it".equals(host)) {
+                NET.execute(() -> ClipSource.prewarm("https://www.pinterest.com/"));
+                NET.execute(() -> ClipSource.prewarm("https://v1.pinimg.com/"));
+            } else if ("www.pinterest.com".equals(host)) {
+                NET.execute(() -> ClipSource.prewarm("https://v1.pinimg.com/"));
+            }
+        } catch (IllegalArgumentException ignored) {
+        }
+    }
+
+    private void download(String post, long jobId, long startNs) {
+        File batch = new File(cache, "tmp-" + UUID.randomUUID());
+        activeBatchDir = batch;
+        // Wipe any older temporary clips in the background so storage never accumulates.
+        final File cacheDir = cache;
+        CLEANUP.execute(() -> deleteAllExcept(cacheDir, batch));
+        try {
+            prewarmCdn(post);
             URI link = ClipSource.resolve(URI.create(post));
             String host = link.getHost();
-            boolean reddit = host.equals("www.reddit.com") || host.equals("v.redd.it");
-            URI source = reddit ? ClipSource.redditManifest(link) : link;
+            boolean reddit = "www.reddit.com".equals(host) || "v.redd.it".equals(host);
+            URI redditManifest = reddit ? ClipSource.redditManifest(link) : null;
             if (!batch.mkdirs()) throw new IOException("Could not create cache directory");
-            YoutubeDL engine = YoutubeDL.getInstance();
-            engine.init(getApplicationContext());
-            YoutubeDLRequest request = new YoutubeDLRequest(source.toString());
-            request.addOption("--ignore-config");
-            request.addOption("--no-js-runtimes");
-            request.addOption("--fixup", "never");
-            request.addOption("--no-cache-dir");
-            request.addOption("--no-warnings");
-            request.addOption("--socket-timeout", "15");
-            request.addOption("--retries", "1");
-            request.addOption("--fragment-retries", "1");
-            request.addOption("--max-downloads", "4");
-            request.addOption("--max-filesize", "64M");
-            request.addOption("--match-filter", "!is_live");
-            String format = host.equals("x.com") ? MP4_FORMAT : MP4_FORMAT + VIDEO_ONLY_FORMAT;
-            if (reddit) format += REDDIT_AUDIO_FORMAT;
-            request.addOption("-f", format);
-            String filename = reddit ? "clip-01.%(ext)s" : "clip-%(autonumber)02d.%(ext)s";
-            request.addOption("-o", new File(batch, filename).getAbsolutePath());
-            try {
-                engine.execute(request, null, null);
-            } catch (Exception error) {
-                if (clips(batch).length == 0) throw error;
+
+            // Fast native Java path first (zero Python / yt-dlp startup).
+            ShareReady[] prepared = tryFastPath(link, redditManifest, batch, jobId);
+            String mode = "fast";
+
+            // Automatic fallback to bundled yt-dlp if native extraction did not succeed.
+            if (prepared == null || prepared.length == 0) {
+                mode = "ytdlp";
+                cleanDirectory(batch);
+                updateStatusAsync(jobId, "Preparing clip…", -1);
+                prepared = runYtDlpFallback(link, reddit, redditManifest, batch);
             }
-            File[] files = clips(batch);
-            if (files.length == 0) throw new IOException("No compatible videos");
-            File redditAudio = new File(batch, "clip-01.m4a");
-            File audio = reddit && redditAudio.isFile() ? redditAudio : null;
-            ShareReady[] prepared = new ShareReady[files.length];
-            for (int i = 0; i < files.length; i++) {
-                File normalized = ShareMp4.normalize(files[i], audio, MAX_BYTES);
-                File target = normalized != null ? normalized : files[i];
-                prepared[i] = new ShareReady(files[i], normalized, extractThumb(target), describeClip(target));
+
+            if (gone || activeJobId != jobId) {
+                erase(batch);
+                return;
             }
-            if (gone) { erase(batch); return; }
+
             batch.setLastModified(System.currentTimeMillis());
-            runOnUiThread(() -> {
-                if (!gone) display(prepared);
-                else IO.execute(() -> erase(batch));
-            });
+            Log.i(TAG, String.format(Locale.ROOT, "TIMING mode=%s host=%s clips=%d total=%.0fms",
+                    mode, host, prepared.length, msSince(startNs)));
+            deliverIfActive(jobId, prepared, batch);
         } catch (Exception | LinkageError error) {
-            Log.w("ClipBeam", "Clip preparation failed (" + error.getClass().getSimpleName() + ")");
+            Log.w(TAG, "Clip preparation failed (" + error.getClass().getSimpleName() + ": " + error.getMessage() + ")");
             erase(batch);
             runOnUiThread(() -> {
-                if (!gone) {
+                if (!gone && activeJobId == jobId) {
                     idle();
                     showStatus("Couldn’t prepare this clip. Try a public video post or a different link to the same post.");
                 }
@@ -545,7 +632,138 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private ShareReady[] tryFastPath(URI link, URI redditManifest, File batch, long jobId) {
+        try {
+            long tExtractStart = System.nanoTime();
+            List<FastExtractor.MediaItem> items = FastExtractor.extract(link, redditManifest);
+            long tExtractEnd = System.nanoTime();
+            if (items.isEmpty()) {
+                Log.i(TAG, String.format(Locale.ROOT, "FastExtractor returned empty for %s (%.0fms), falling back",
+                        link.getHost(), (tExtractEnd - tExtractStart) / 1e6));
+                return null;
+            }
+            if (gone || activeJobId != jobId) return null;
+
+            long tDlStart = System.nanoTime();
+            List<FastDownloader.DownloadedClip> downloaded = FastDownloader.downloadAll(
+                    items, batch, MAX_BYTES, NET, (dl, total) -> {
+                        int pct = (total > 0) ? (int) Math.min(99, (dl * 100L) / total) : -1;
+                        String msg = pct >= 0 ? ("Downloading… " + pct + "%") : "Downloading…";
+                        updateStatusAsync(jobId, msg, pct);
+                    });
+            long tDlEnd = System.nanoTime();
+            if (downloaded.isEmpty()) return null;
+
+            long tNormStart = System.nanoTime();
+            List<ShareReady> ready = new ArrayList<>(downloaded.size());
+            for (FastDownloader.DownloadedClip clip : downloaded) {
+                ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(clip.video, clip.audio, MAX_BYTES);
+                if (norm != null) {
+                    ready.add(new ShareReady(norm.file, norm.file, null, norm.meta));
+                }
+            }
+            long tNormEnd = System.nanoTime();
+            Log.i(TAG, String.format(Locale.ROOT,
+                    "TIMING fast breakdown: extract=%.0fms download=%.0fms normalize=%.0fms",
+                    (tExtractEnd - tExtractStart) / 1e6,
+                    (tDlEnd - tDlStart) / 1e6,
+                    (tNormEnd - tNormStart) / 1e6));
+            return ready.isEmpty() ? null : ready.toArray(new ShareReady[0]);
+        } catch (Exception error) {
+            Log.i(TAG, "Fast path fallback (" + error.getClass().getSimpleName() + ": " + error.getMessage() + ")");
+            return null;
+        }
+    }
+
+    private ShareReady[] runYtDlpFallback(URI link, boolean reddit, URI redditManifest, File batch) throws Exception {
+        URI source = reddit ? (redditManifest != null ? redditManifest : ClipSource.redditManifest(link)) : link;
+        String host = link.getHost();
+        YoutubeDL engine = YoutubeDL.getInstance();
+        engine.init(getApplicationContext());
+        YoutubeDLRequest request = new YoutubeDLRequest(source.toString());
+        request.addOption("--ignore-config");
+        request.addOption("--no-js-runtimes");
+        request.addOption("--fixup", "never");
+        request.addOption("--no-cache-dir");
+        request.addOption("--no-part");
+        request.addOption("--no-warnings");
+        request.addOption("--concurrent-fragments", "4");
+        request.addOption("--socket-timeout", "15");
+        request.addOption("--retries", "1");
+        request.addOption("--fragment-retries", "1");
+        request.addOption("--max-downloads", "4");
+        request.addOption("--max-filesize", "64M");
+        request.addOption("--match-filter", "!is_live");
+        String format = "x.com".equals(host) ? MP4_FORMAT : MP4_FORMAT + VIDEO_ONLY_FORMAT;
+        if (reddit) format += REDDIT_AUDIO_FORMAT;
+        request.addOption("-f", format);
+        String filename = reddit ? "clip-01.%(ext)s" : "clip-%(autonumber)02d.%(ext)s";
+        request.addOption("-o", new File(batch, filename).getAbsolutePath());
+        try {
+            engine.execute(request, null, null);
+        } catch (Exception error) {
+            if (clips(batch).length == 0) throw error;
+        }
+        File[] files = clips(batch);
+        if (files.length == 0) throw new IOException("No compatible videos");
+        File redditAudio = new File(batch, "clip-01.m4a");
+        File audio = reddit && redditAudio.isFile() ? redditAudio : null;
+        ShareReady[] prepared = new ShareReady[files.length];
+        for (int i = 0; i < files.length; i++) {
+            ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(files[i], audio, MAX_BYTES);
+            File target = norm != null ? norm.file : files[i];
+            String meta = norm != null ? norm.meta : ShareMp4.formatMeta(0, 0, 0, target.length());
+            prepared[i] = new ShareReady(target, norm != null ? norm.file : null, null, meta);
+        }
+        return prepared;
+    }
+
+    private void deliverIfActive(long jobId, ShareReady[] prepared, File batch) {
+        runOnUiThread(() -> {
+            if (!gone && activeJobId == jobId) {
+                display(prepared, autoSendOnReady);
+            } else {
+                CLEANUP.execute(() -> erase(batch));
+            }
+        });
+    }
+
+    private void updateStatusAsync(long jobId, String msg, int percent) {
+        runOnUiThread(() -> {
+            if (gone || activeJobId != jobId || !busy) return;
+            if (status != null) showStatus(msg);
+            if (progress != null) {
+                if (percent >= 0) {
+                    if (progress.isIndeterminate()) progress.setIndeterminate(false);
+                    progress.setProgress(percent);
+                } else if (!progress.isIndeterminate()) {
+                    progress.setIndeterminate(true);
+                }
+            }
+        });
+    }
+
+    /** Schedules automatic deletion of the shared temp batch after giving the target app time to ingest it. */
+    private void schedulePostShareCleanup(File sharedFile) {
+        final File batchDir = sharedFile != null ? sharedFile.getParentFile() : activeBatchDir;
+        if (batchDir == null) return;
+        ScheduledFuture<?> prev = pendingCleanup;
+        if (prev != null) prev.cancel(false);
+        pendingCleanup = CLEANUP.schedule(() -> {
+            erase(batchDir);
+            if (batchDir.equals(activeBatchDir)) {
+                activeBatchDir = null;
+            }
+            Log.i(TAG, "Cleaned temporary clip after sharing: " + batchDir.getName());
+        }, POST_SHARE_CLEANUP_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private static double msSince(long startNs) {
+        return (System.nanoTime() - startNs) / 1_000_000.0;
+    }
+
     private static Bitmap extractThumb(File file) {
+        if (file == null || !file.isFile()) return null;
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
             mmr.setDataSource(file.getAbsolutePath());
@@ -557,34 +775,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private static String describeClip(File file) {
-        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
-        String dims = "";
-        String dur = "";
-        try {
-            mmr.setDataSource(file.getAbsolutePath());
-            String w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
-            String h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
-            String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-            if (w != null && h != null) dims = w + "×" + h;
-            if (d != null) {
-                double sec = Long.parseLong(d) / 1000.0;
-                dur = String.format(Locale.ROOT, "%.1fs", sec);
-            }
-        } catch (RuntimeException ignored) {
-        } finally {
-            try { mmr.release(); } catch (IOException ignored) {}
-        }
-        String size = file.length() >= 1024 * 1024
-                ? String.format(Locale.ROOT, "%.1f MB", file.length() / (1024.0 * 1024.0))
-                : String.format(Locale.ROOT, "%d KB", Math.max(1, file.length() / 1024));
-        List<String> parts = new ArrayList<>();
-        if (!dur.isEmpty()) parts.add(dur);
-        if (!dims.isEmpty()) parts.add(dims);
-        parts.add(size);
-        return TextUtils.join(" · ", parts);
-    }
-
     private static File[] clips(File batch) {
         File[] files = batch.listFiles(file -> file.isFile() && file.getName().matches("clip-[0-9]+\\.mp4")
                 && file.length() > 0 && file.length() <= MAX_BYTES);
@@ -593,30 +783,40 @@ public final class MainActivity extends Activity {
         return files;
     }
 
+    private static void cleanDirectory(File dir) {
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File c : children) erase(c);
+        }
+    }
+
     private void idle() {
         busy = false;
-        url.setEnabled(true);
-        prepare.setEnabled(true);
-        progress.setVisibility(View.GONE);
+        if (url != null) url.setEnabled(true);
+        if (prepare != null) prepare.setEnabled(true);
+        if (progress != null) progress.setVisibility(View.GONE);
     }
 
     private void showStatus(String msg) {
+        if (status == null) return;
         status.setText(msg);
         status.setVisibility(TextUtils.isEmpty(msg) ? View.GONE : View.VISIBLE);
     }
 
-    private void display(ShareReady[] files) {
-        idle();
-        lastPrepared = files;
-        showStatus(null);
-        renderResults(files);
-
-        boolean shouldAutoSend = autoSendOnReady;
+    private void display(ShareReady[] files, boolean shouldAutoSend) {
         autoSendOnReady = false;
+        lastPrepared = files;
+
+        // Launch the receiving app / share sheet FIRST before building result card views
+        // or decoding thumbnails so zero milliseconds are wasted on the critical path.
         if (shouldAutoSend && files.length == 1 && files[0].video != null) {
             copyIfClipboardSupported(files[0].video, "video/mp4");
             share(files[0].video);
         }
+
+        idle();
+        showStatus(null);
+        renderResults(files);
     }
 
     private void renderResults(ShareReady[] files) {
@@ -625,7 +825,7 @@ public final class MainActivity extends Activity {
                 ? "Send to " + getDefaultLabel() : "Share video";
 
         for (int i = 0; i < files.length; i++) {
-            ShareReady clip = files[i];
+            final ShareReady clip = files[i];
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(14), dp(14), dp(14), dp(14));
@@ -635,7 +835,7 @@ public final class MainActivity extends Activity {
             cardLp.bottomMargin = dp(12);
             card.setLayoutParams(cardLp);
 
-            // Preview row with real frame thumbnail + metadata
+            // Preview row with lazy-loaded frame thumbnail + metadata
             LinearLayout metaRow = new LinearLayout(this);
             metaRow.setOrientation(LinearLayout.HORIZONTAL);
             metaRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -644,21 +844,33 @@ public final class MainActivity extends Activity {
             metaLp.bottomMargin = dp(14);
             metaRow.setLayoutParams(metaLp);
 
+            final ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setBackground(makePill(Color.parseColor("#232328"), 10));
+            iv.setClipToOutline(true);
+            iv.setOutlineProvider(new ViewOutlineProvider() {
+                @Override public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(10));
+                }
+            });
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(56), dp(56));
+            ivLp.rightMargin = dp(12);
+            iv.setLayoutParams(ivLp);
             if (clip.thumb != null) {
-                ImageView iv = new ImageView(this);
                 iv.setImageBitmap(clip.thumb);
-                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                iv.setClipToOutline(true);
-                iv.setOutlineProvider(new ViewOutlineProvider() {
-                    @Override public void getOutline(View view, Outline outline) {
-                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(10));
+            } else {
+                final File thumbTarget = clip.video != null ? clip.video : clip.original;
+                THUMB.execute(() -> {
+                    Bitmap bmp = extractThumb(thumbTarget);
+                    if (bmp != null) {
+                        clip.thumb = bmp;
+                        runOnUiThread(() -> {
+                            if (!gone) iv.setImageBitmap(bmp);
+                        });
                     }
                 });
-                LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(56), dp(56));
-                ivLp.rightMargin = dp(12);
-                iv.setLayoutParams(ivLp);
-                metaRow.addView(iv);
             }
+            metaRow.addView(iv);
 
             LinearLayout infoCol = new LinearLayout(this);
             infoCol.setOrientation(LinearLayout.VERTICAL);
@@ -714,7 +926,7 @@ public final class MainActivity extends Activity {
 
     private void share(File file) {
         if (!file.isFile()) {
-            showStatus("This temporary clip expired. Prepare it again.");
+            showStatus("This temporary clip was already cleaned up. Prepare it again.");
             return;
         }
         Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".clips", file);
@@ -724,12 +936,15 @@ public final class MainActivity extends Activity {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         send.setClipData(ClipData.newUri(getContentResolver(), "ClipBeam", uri));
 
+        schedulePostShareCleanup(file);
+
         if (useDefaultApp()) {
             String targetPkg = getDefaultPackage();
             if (!TextUtils.isEmpty(targetPkg)) {
                 try {
                     grantUriPermission(targetPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivity(new Intent(send).setPackage(targetPkg));
+                    overridePendingTransition(0, 0);
                     return;
                 } catch (ActivityNotFoundException | SecurityException ignored) {
                     // Fall back to system share sheet if unavailable.
@@ -741,11 +956,16 @@ public final class MainActivity extends Activity {
 
     private void stageForPicker(File file) {
         if (busy) return;
+        if (file == null || !file.isFile()) {
+            showStatus("This temporary clip was already cleaned up. Prepare it again.");
+            return;
+        }
         busy = true;
         prepare.setEnabled(false);
+        progress.setIndeterminate(true);
         progress.setVisibility(View.VISIBLE);
         showStatus("Staging for document picker…");
-        IO.execute(() -> {
+        CLEANUP.execute(() -> {
             try {
                 File staged = ClipDocuments.stage(getApplicationContext(), file);
                 runOnUiThread(() -> {
@@ -807,14 +1027,27 @@ public final class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private void prune() {
-        File[] batches = cache.listFiles();
+    private static void pruneExcept(File cacheDir, File keep) {
+        File[] batches = cacheDir.listFiles();
         if (batches == null) return;
         long expireBefore = System.currentTimeMillis() - MAX_AGE;
-        for (File file : batches) if (file.lastModified() < expireBefore) erase(file);
+        for (File file : batches) {
+            if (keep != null && keep.equals(file)) continue;
+            if (file.lastModified() < expireBefore) erase(file);
+        }
+    }
+
+    private static void deleteAllExcept(File cacheDir, File keep) {
+        File[] batches = cacheDir.listFiles();
+        if (batches == null) return;
+        for (File file : batches) {
+            if (keep != null && keep.equals(file)) continue;
+            erase(file);
+        }
     }
 
     private static void erase(File file) {
+        if (file == null || !file.exists()) return;
         File[] children = file.listFiles();
         if (children != null) for (File child : children) erase(child);
         file.delete();
@@ -822,6 +1055,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         gone = true;
+        mainHandler.removeCallbacksAndMessages(null);
+        // If user closed ClipBeam without sharing, delete any unshared temp batch immediately.
+        if (isFinishing() && pendingCleanup == null && activeBatchDir != null) {
+            final File dir = activeBatchDir;
+            activeBatchDir = null;
+            CLEANUP.execute(() -> erase(dir));
+        }
         super.onDestroy();
     }
 }
