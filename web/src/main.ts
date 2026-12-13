@@ -40,12 +40,16 @@ interface ReadyClip {
 }
 
 const FORMAT_STORAGE_KEY = 'clipbeam_format';
+const AUTO_DL_STORAGE_KEY = 'clipbeam_auto_dl';
 
+const toolCard = document.getElementById('app') as HTMLDivElement;
 const form = document.getElementById('clip-form') as HTMLFormElement;
 const urlInput = document.getElementById('url-input') as HTMLInputElement;
 const pasteBtn = document.getElementById('paste-btn') as HTMLButtonElement;
 const prepareBtn = document.getElementById('prepare-btn') as HTMLButtonElement;
 const formatBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-format]'));
+const autoDlBtn = document.getElementById('auto-dl-btn') as HTMLButtonElement | null;
+const bookmarkletLink = document.getElementById('bookmarklet-link') as HTMLAnchorElement | null;
 const progressWrap = document.getElementById('progress-wrap') as HTMLDivElement;
 const progressBar = document.getElementById('progress-bar') as HTMLDivElement;
 const statusText = document.getElementById('status-text') as HTMLSpanElement;
@@ -56,6 +60,37 @@ const resultsEl = document.getElementById('results') as HTMLDivElement;
 let activeController: AbortController | null = null;
 let activeObjectUrls: string[] = [];
 let selectedFormat: FormatPreference = loadInitialFormat();
+let autoDownload = loadAutoDownload();
+
+function loadAutoDownload(): boolean {
+  try {
+    return localStorage.getItem(AUTO_DL_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setAutoDownload(enabled: boolean) {
+  autoDownload = enabled;
+  try {
+    localStorage.setItem(AUTO_DL_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore
+  }
+  if (autoDlBtn) {
+    autoDlBtn.classList.toggle('active', enabled);
+    autoDlBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    autoDlBtn.textContent = enabled ? 'Auto-download: On' : 'Auto-download: Off';
+  }
+}
+
+setAutoDownload(autoDownload);
+autoDlBtn?.addEventListener('click', () => setAutoDownload(!autoDownload));
+
+bookmarkletLink?.addEventListener('click', (e) => {
+  e.preventDefault();
+  showError('Drag "★ Beam This Page" onto your browser bookmarks bar, then click it on any video/post page.');
+});
 
 function loadInitialFormat(): FormatPreference {
   const qsFormat = new URLSearchParams(window.location.search).get('format');
@@ -350,6 +385,11 @@ async function prepareClip(rawInput: string) {
 
     hideProgress();
     renderClips(prepared);
+    if (autoDownload && prepared.length > 0) {
+      for (const clip of prepared) {
+        if (!canShareFile(clip.file)) triggerDownload(clip);
+      }
+    }
   } catch (err) {
     hideProgress();
     if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -526,13 +566,73 @@ urlInput.addEventListener('paste', (e) => {
   }
 });
 
-// Support PWA Web Share Target & iOS Shortcuts (?url=... or ?text=...&format=...)
-const params = new URLSearchParams(window.location.search);
-const sharedParam = params.get('url') || params.get('text');
-if (sharedParam) {
-  const canon = canonicalize(sharedParam);
+// Global paste anywhere on the page (no need to click the URL box first!)
+window.addEventListener('paste', (e) => {
+  if (document.activeElement === urlInput) return;
+  const pasted = e.clipboardData?.getData('text') ?? '';
+  const canon = canonicalize(pasted);
+  if (canon) {
+    e.preventDefault();
+    urlInput.value = canon;
+    prepareClip(canon);
+  }
+});
+
+// Drag & drop any link from another tab/page straight onto ClipBeam
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  e.preventDefault();
+  dragDepth++;
+  toolCard.classList.add('drag-over');
+});
+window.addEventListener('dragover', (e) => {
+  e.preventDefault();
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) toolCard.classList.remove('drag-over');
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  toolCard.classList.remove('drag-over');
+  const dropped =
+    e.dataTransfer?.getData('text/uri-list') ||
+    e.dataTransfer?.getData('text/plain') ||
+    '';
+  const canon = canonicalize(dropped);
   if (canon) {
     urlInput.value = canon;
     prepareClip(canon);
   }
+});
+
+// Support PWA Web Share Target (?url= / ?text=), iOS Shortcuts, AND URL-prefix magic (clipbeam-flame.vercel.app/<url>)
+function extractInitialTargetUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const sharedParam = params.get('url') || params.get('text');
+  if (sharedParam) {
+    return canonicalize(sharedParam);
+  }
+  const rawPath = window.location.pathname.replace(/^\/+/, '');
+  if (!rawPath) return null;
+  const combined = rawPath + window.location.search;
+  let candidate = combined;
+  if (/^https:\/(?!\/)/i.test(candidate)) {
+    candidate = 'https://' + candidate.slice(7);
+  } else if (!/^https?:\/\//i.test(candidate)) {
+    candidate = 'https://' + candidate;
+  }
+  return canonicalize(candidate);
+}
+
+const initialCanon = extractInitialTargetUrl();
+if (initialCanon) {
+  try {
+    window.history.replaceState(null, '', '/');
+  } catch {
+    // ignore history errors
+  }
+  urlInput.value = initialCanon;
+  prepareClip(initialCanon);
 }

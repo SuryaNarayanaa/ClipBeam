@@ -56,12 +56,12 @@ ClipBeam uses fast native HTTP extraction across all supported platforms (with `
 - **Audio:** M4A (AAC), MP3, OGG/Opus, WAV — including lossless **Audio** extraction (`.m4a`) from any MP4 video.
 - **Images & Animation:** GIF, JPEG, PNG, WebP, AVIF (up to 4 items per post/carousel/gallery, 64 MiB limit per item; on Android, images and GIFs are also copied to the clipboard on auto-share).
 
-## Install ClipBeam 0.5.0 Lite
+## Install ClipBeam 0.6.0 Lite
 
-[Download ClipBeam-0.5.0-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.5.0-lite/ClipBeam-0.5.0-lite.apk) (or grab the rolling CI build from [Latest Build](https://github.com/SuryaNarayanaa/ClipBeam/releases/tag/latest)) for Android 8.0 or later on arm64 or x86_64. Open the APK on your device and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
+[Download ClipBeam-0.6.0-lite.apk](https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.6.0-lite/ClipBeam-0.6.0-lite.apk) (or grab the rolling CI build from [Latest Build](https://github.com/SuryaNarayanaa/ClipBeam/releases/tag/latest)) for Android 8.0 or later on arm64 or x86_64. Open the APK on your device and follow Android's install prompt, or use ADB from a computer with USB debugging enabled.
 
 ```powershell
-adb install -r .\ClipBeam-0.5.0-lite.apk
+adb install -r .\ClipBeam-0.6.0-lite.apk
 ```
 
 Every push to `main` and every `v*` tag automatically runs the JVM test suite and builds/publishes the latest APK via GitHub Actions ([build-release.yml](.github/workflows/build-release.yml)). This APK is debug-signed; an existing install must use the same signing key for an in-place update.
@@ -72,7 +72,7 @@ Use JDK 17, Gradle 8.14, and Android SDK Platform 35 with Build Tools 35.0.0. Se
 
 ```powershell
 gradle :app:assembleDebug
-Copy-Item .\app\build\outputs\apk\debug\app-debug.apk .\ClipBeam-0.5.0-lite.apk
+Copy-Item .\app\build\outputs\apk\debug\app-debug.apk .\ClipBeam-0.6.0-lite.apk
 ```
 
 The default build includes arm64 and x86_64. Add `-PclipAbi=arm64-v8a` for an arm64-only APK. Run the JVM URL and document-picker tests with `bash tests/run.sh`.

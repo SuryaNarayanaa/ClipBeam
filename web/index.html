@@ -74,6 +74,9 @@
                 <button type="button" class="format-pill" data-format="audio" aria-pressed="false">Audio (M4A/MP3)</button>
                 <button type="button" class="format-pill" data-format="gif" aria-pressed="false">GIF</button>
               </div>
+              <button type="button" id="auto-dl-btn" class="auto-dl-pill" aria-pressed="false" title="Automatically download when ready">
+                Auto-download: Off
+              </button>
             </div>
 
             <div class="platform-row" aria-label="Supported platforms">
@@ -109,6 +112,18 @@
 
             <div id="results" class="results"></div>
 
+            <div class="shortcuts-bar">
+              <span><strong>Fast tricks:</strong> Press <code>Ctrl+V</code> or drop any link anywhere · Prefix any URL with <code>clipbeam-flame.vercel.app/</code> ·</span>
+              <a
+                id="bookmarklet-link"
+                class="bookmarklet-pill"
+                href="javascript:window.open('https://clipbeam-flame.vercel.app/?url='+encodeURIComponent(location.href),'_blank')"
+                title="Drag this button to your bookmarks bar to beam any page in one click"
+              >
+                ★ Beam This Page (drag to bookmarks)
+              </a>
+            </div>
+
             <p class="privacy-note">
               Clips stay in temporary browser memory only and are wiped automatically on your next clip or when you close this tab. Nothing is stored on our servers.
             </p>
@@ -141,7 +156,7 @@
           <div class="android-card">
             <div class="android-top">
               <div>
-                <div class="eyebrow">ClipBeam 0.5.0 Lite for Android</div>
+                <div class="eyebrow">ClipBeam 0.6.0 Lite for Android</div>
                 <h2>Native speed, straight from your Share Sheet</h2>
                 <p class="android-sub">
                   Share directly from 20+ platforms to ClipBeam and jump straight into WhatsApp or Telegram—video (MP4, WebM, MOV), audio (M4A, MP3, OGG), GIFs, and photos. Runs directly from your phone’s connection with automatic <code>yt-dlp</code> fallback and auto-deletes temporary files right after sharing.
@@ -150,9 +165,9 @@
               <div class="android-actions">
                 <a
                   class="primary-pill"
-                  href="https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.5.0-lite/ClipBeam-0.5.0-lite.apk"
+                  href="https://github.com/SuryaNarayanaa/ClipBeam/releases/download/v0.6.0-lite/ClipBeam-0.6.0-lite.apk"
                 >
-                  Download APK (v0.5.0)
+                  Download APK (v0.6.0)
                 </a>
                 <a
                   class="secondary-pill"

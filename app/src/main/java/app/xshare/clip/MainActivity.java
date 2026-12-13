@@ -8,24 +8,20 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -40,48 +36,19 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
-import androidx.core.content.FileProvider;
-import com.yausername.youtubedl_android.YoutubeDL;
-import com.yausername.youtubedl_android.YoutubeDLRequest;
 import java.io.File;
 import java.io.IOException;
-import java.net.URI;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class MainActivity extends Activity {
-    private static final String TAG = "ClipBeam";
-    private static final long MAX_AGE = 2 * 60 * 1000L;
-    private static final long POST_SHARE_CLEANUP_MS = 90 * 1000L;
-    private static final long MAX_BYTES = 64 * 1024 * 1024L;
-    private static final String MP4_FORMAT = "b[ext=mp4][protocol=https][vcodec^=avc][height<=720]"
-            + "/b[ext=mp4][protocol=https][height<=720]/b[ext=mp4][protocol=https]/b[ext=webm][protocol=https][height<=720]/b[protocol=https]";
-    private static final String HD_FORMAT = "b[ext=mp4][protocol=https][vcodec^=avc]"
-            + "/b[ext=mp4][protocol=https]/b[ext=webm][protocol=https]/b[protocol=https]";
-    private static final String WEBM_FORMAT = "b[ext=webm][protocol=https]/b[ext=mp4][protocol=https]/b[protocol=https]";
-    private static final String AUDIO_FORMAT = "ba[ext=m4a][protocol=https]/ba[ext=mp3][protocol=https]"
-            + "/ba[ext=webm][protocol=https]/ba[protocol=https]/b[ext=mp4][protocol=https]";
-    private static final String VIDEO_ONLY_FORMAT = "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)'][height<=720]"
-            + "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)']";
-    private static final String VIDEO_ONLY_HD_FORMAT = "/bv[ext=mp4][protocol=https][vcodec~='^(avc|h264)']";
-    private static final String SEPARATE_AUDIO_FORMAT = ",ba[ext=m4a][protocol=https][acodec^=mp4a]";
-    private static final String PREFS = "clipbeam_prefs";
-    private static final String KEY_USE_DEFAULT = "use_default_app";
-    private static final String KEY_DEFAULT_PKG = "default_app_pkg";
-    private static final String KEY_DEFAULT_LABEL = "default_app_label";
-    private static final String KEY_FORMAT = "output_format";
+    private static final String KEY_AUTO_CLIPBOARD = "auto_clipboard_beam";
+
     private static final String[][] FORMAT_OPTIONS = {
             {"auto", "MP4 720p"},
             {"hd", "HD / Best"},
@@ -90,27 +57,9 @@ public final class MainActivity extends Activity {
             {"gif", "GIF"}
     };
 
-    // Dedicated pools so cleanup or thumbnail decoding never blocks active network/share work.
-    private static final ExecutorService NET = Executors.newFixedThreadPool(6, r -> {
-        Thread t = new Thread(r, "clipbeam-net");
-        t.setDaemon(true);
-        return t;
-    });
-    private static final ExecutorService THUMB = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "clipbeam-thumb");
-        t.setPriority(Thread.MIN_PRIORITY);
-        t.setDaemon(true);
-        return t;
-    });
-    private static final ScheduledExecutorService CLEANUP = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "clipbeam-cleanup");
-        t.setPriority(Thread.MIN_PRIORITY);
-        t.setDaemon(true);
-        return t;
-    });
     private static final AtomicLong JOB_SEQ = new AtomicLong(0);
 
-    // Neutral OLED tonal palette (no blue-slate tint, no neon borders)
+    // Neutral OLED tonal palette
     private static final int SURFACE_BG = Color.parseColor("#0D0D0F");
     private static final int SURFACE_LOW = Color.parseColor("#17171A");
     private static final int HAIRLINE = Color.parseColor("#27272C");
@@ -122,56 +71,29 @@ public final class MainActivity extends Activity {
     private static final int ACCENT_ON = Color.parseColor("#34D399");
     private static final int ACCENT_TRACK = Color.parseColor("#1D3B30");
 
-    private static final class ShareReady {
-        final File original;
-        final File video;
-        volatile Bitmap thumb;
-        final String meta;
-        final String kind;
-        final String mimeType;
-        final String ext;
-
-        ShareReady(File original, File video, Bitmap thumb, String meta, String kind, String mimeType, String ext) {
-            this.original = original;
-            this.video = video;
-            this.thumb = thumb;
-            this.meta = meta;
-            this.kind = kind != null ? kind : "video";
-            this.mimeType = mimeType != null ? mimeType : "video/mp4";
-            this.ext = ext != null ? ext : "mp4";
-        }
-    }
-
-    private static final class ShareTarget {
-        final String packageName;
-        final String label;
-        final Drawable icon;
-
-        ShareTarget(String packageName, String label, Drawable icon) {
-            this.packageName = packageName;
-            this.label = label;
-            this.icon = icon;
-        }
-    }
-
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private File cache;
     private SharedPreferences prefs;
     private volatile boolean gone;
     private volatile long activeJobId;
+    private volatile AtomicBoolean activeCancel = new AtomicBoolean(false);
     private volatile File activeBatchDir;
-    private volatile ScheduledFuture<?> pendingCleanup;
+    private volatile boolean sharedActiveBatch;
     private boolean busy;
     private boolean autoSendOnReady;
-    private ShareReady[] lastPrepared;
+    private BeamEngine.ShareReady[] lastPrepared;
+    private String lastAutoClipboardUrl;
 
     private EditText url;
+    private TextView pastePill;
     private TextView status;
     private Button prepare;
     private ProgressBar progress;
     private LinearLayout results;
+    private LinearLayout updateBanner;
+    private TextView updateBannerText;
     private final Map<String, TextView> formatChips = new LinkedHashMap<>();
     private Switch defaultToggle;
+    private Switch clipboardToggle;
     private TextView defaultSubtitle;
     private LinearLayout defaultAppRow;
     private ImageView defaultAppIcon;
@@ -180,27 +102,29 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         final long createStartNs = System.nanoTime();
         super.onCreate(state);
-        cache = new File(getCacheDir(), "x-clips");
-        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        initDefaultAppPrefs();
+        prefs = BeamEngine.prefs(this);
+        BeamEngine.initDefaultAppPrefs(this);
 
-        // Pre-flight share intent BEFORE constructing the View hierarchy so network DNS/TLS
-        // overlaps Activity creation and transition animation.
+        // Pre-flight share / process-text intent BEFORE constructing views so DNS/TLS overlaps Activity creation.
         String earlyCanonical = null;
         boolean earlyInvalidShare = false;
         boolean earlyNetworkStarted = false;
         if (state == null) {
             Intent intent = getIntent();
-            if (intent != null && Intent.ACTION_SEND.equals(intent.getAction())) {
-                earlyCanonical = PostLink.canonicalize(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
+            if (isIncomingShareIntent(intent)) {
+                earlyCanonical = BeamEngine.extractLinkFromIntent(intent);
                 if (earlyCanonical != null) {
+                    lastAutoClipboardUrl = earlyCanonical;
                     autoSendOnReady = true;
                     busy = true;
                     long jobId = JOB_SEQ.incrementAndGet();
                     activeJobId = jobId;
+                    AtomicBoolean cancelToken = new AtomicBoolean(false);
+                    activeCancel = cancelToken;
                     final String postToFetch = earlyCanonical;
-                    final String fmtToFetch = selectedFormat();
-                    NET.execute(() -> download(postToFetch, fmtToFetch, jobId, createStartNs));
+                    final String fmtToFetch = BeamEngine.selectedFormat(this);
+                    final android.content.Context ctx = getApplicationContext();
+                    BeamEngine.NET.execute(() -> runPreparationJob(ctx, postToFetch, fmtToFetch, jobId, createStartNs, cancelToken));
                     earlyNetworkStarted = true;
                 } else {
                     earlyInvalidShare = true;
@@ -209,10 +133,10 @@ public final class MainActivity extends Activity {
         }
 
         // Prune any leftover temporary clips from earlier sessions after startup settles.
-        final File cacheDir = cache;
+        final File cacheDir = BeamEngine.cacheDir(this);
         final android.content.Context appCtx = getApplicationContext();
-        CLEANUP.schedule(() -> {
-            pruneExcept(cacheDir, activeBatchDir);
+        BeamEngine.CLEANUP.schedule(() -> {
+            BeamEngine.pruneExcept(cacheDir, activeBatchDir);
             ClipDocuments.prune(appCtx);
         }, 2, TimeUnit.SECONDS);
 
@@ -227,7 +151,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
-        screen.setPadding(dp(20), dp(28), dp(20), dp(32));
+        screen.setPadding(dp(20), dp(24), dp(20), dp(32));
         scroll.addView(screen);
 
         // Minimal native top bar
@@ -236,7 +160,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        headerLp.bottomMargin = dp(28);
+        headerLp.bottomMargin = dp(20);
         header.setLayoutParams(headerLp);
 
         ImageView logo = new ImageView(this);
@@ -255,7 +179,44 @@ public final class MainActivity extends Activity {
         header.addView(title);
         screen.addView(header);
 
-        // Pill URL input
+        // Quiet one-tap self-update banner (visible only when a newer GitHub release exists)
+        updateBanner = new LinearLayout(this);
+        updateBanner.setOrientation(LinearLayout.HORIZONTAL);
+        updateBanner.setGravity(Gravity.CENTER_VERTICAL);
+        updateBanner.setPadding(dp(14), dp(10), dp(14), dp(10));
+        updateBanner.setBackground(makeRipplePill(ACCENT_TRACK, 14));
+        updateBanner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        updLp.bottomMargin = dp(14);
+        updateBanner.setLayoutParams(updLp);
+
+        updateBannerText = new TextView(this);
+        updateBannerText.setTextSize(13);
+        updateBannerText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        updateBannerText.setTextColor(ACCENT_ON);
+        updateBannerText.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        updateBanner.addView(updateBannerText);
+
+        TextView updAction = new TextView(this);
+        updAction.setText("Download →");
+        updAction.setTextSize(13);
+        updAction.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        updAction.setTextColor(INK_PRIMARY);
+        updateBanner.addView(updAction);
+        screen.addView(updateBanner);
+
+        // Pill URL input row with inline 1-tap Paste button
+        LinearLayout urlBox = new LinearLayout(this);
+        urlBox.setOrientation(LinearLayout.HORIZONTAL);
+        urlBox.setGravity(Gravity.CENTER_VERTICAL);
+        urlBox.setBackground(makePill(SURFACE_LOW, 16));
+        urlBox.setPadding(dp(16), dp(4), dp(8), dp(4));
+        LinearLayout.LayoutParams urlBoxLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        urlBoxLp.bottomMargin = dp(12);
+        urlBox.setLayoutParams(urlBoxLp);
+
         url = new EditText(this);
         url.setHint("Paste a public media link");
         url.setHintTextColor(INK_MUTED);
@@ -263,13 +224,21 @@ public final class MainActivity extends Activity {
         url.setTextSize(15);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         url.setSingleLine(true);
-        url.setPadding(dp(18), dp(15), dp(18), dp(15));
-        url.setBackground(makePill(SURFACE_LOW, 16));
-        LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        urlLp.bottomMargin = dp(12);
-        url.setLayoutParams(urlLp);
-        screen.addView(url);
+        url.setBackground(null);
+        url.setPadding(0, dp(11), dp(8), dp(11));
+        url.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        urlBox.addView(url);
+
+        pastePill = new TextView(this);
+        pastePill.setText("Paste");
+        pastePill.setTextSize(13);
+        pastePill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        pastePill.setTextColor(INK_PRIMARY);
+        pastePill.setPadding(dp(12), dp(8), dp(12), dp(8));
+        pastePill.setBackground(makeRipplePill(Color.parseColor("#242429"), 12));
+        pastePill.setOnClickListener(v -> pasteAndPrepare());
+        urlBox.addView(pastePill);
+        screen.addView(urlBox);
 
         // Output format selector row
         HorizontalScrollView formatScroll = new HorizontalScrollView(this);
@@ -294,7 +263,7 @@ public final class MainActivity extends Activity {
             chip.setLayoutParams(chipLp);
             chip.setOnClickListener(v -> {
                 if (busy) return;
-                prefs.edit().putString(KEY_FORMAT, fmtKey).apply();
+                prefs.edit().putString(BeamEngine.KEY_FORMAT, fmtKey).apply();
                 refreshFormatChips();
             });
             formatChips.put(fmtKey, chip);
@@ -332,7 +301,6 @@ public final class MainActivity extends Activity {
         status.setLayoutParams(statusLp);
         screen.addView(status);
 
-        // Results area (appears right under CTA when clip is ready)
         results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(
@@ -351,60 +319,28 @@ public final class MainActivity extends Activity {
         divider.setLayoutParams(divLp);
         screen.addView(divider);
 
-        // Default share app native preference row
-        LinearLayout toggleRow = new LinearLayout(this);
-        toggleRow.setOrientation(LinearLayout.HORIZONTAL);
-        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
-        toggleRow.setPadding(dp(2), dp(6), dp(2), dp(6));
-
-        LinearLayout toggleText = new LinearLayout(this);
-        toggleText.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams toggleTextLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        toggleTextLp.rightMargin = dp(16);
-        toggleText.setLayoutParams(toggleTextLp);
-
-        TextView toggleTitle = new TextView(this);
-        toggleTitle.setText("Default share app");
-        toggleTitle.setTextSize(15);
-        toggleTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        toggleTitle.setTextColor(INK_PRIMARY);
-        toggleText.addView(toggleTitle);
-
-        defaultSubtitle = new TextView(this);
-        defaultSubtitle.setTextSize(13);
-        defaultSubtitle.setTextColor(INK_SECONDARY);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(2);
-        defaultSubtitle.setLayoutParams(subLp);
-        toggleText.addView(defaultSubtitle);
-        toggleRow.addView(toggleText);
-
-        defaultToggle = new Switch(this);
-        defaultToggle.setThumbTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{ACCENT_ON, Color.parseColor("#D4D4D8")}));
-        defaultToggle.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{ACCENT_TRACK, Color.parseColor("#3F3F46")}));
-        defaultToggle.setChecked(useDefaultApp());
-        defaultToggle.setOnCheckedChangeListener((btn, checked) -> {
-            prefs.edit().putBoolean(KEY_USE_DEFAULT, checked).apply();
-            if (checked && getDefaultPackage() == null) {
-                List<ShareTarget> targets = queryShareTargets();
-                if (!targets.isEmpty()) {
-                    ShareTarget first = targets.get(0);
-                    saveDefaultTarget(first.packageName, first.label);
-                }
-            }
-            refreshDefaultAppUi();
-            if (lastPrepared != null && !busy) renderResults(lastPrepared);
-        });
-        toggleRow.addView(defaultToggle);
+        // Default share app preference row
+        LinearLayout toggleRow = makeSwitchRow(
+                "Default share app",
+                null,
+                BeamEngine.useDefaultApp(this),
+                (btn, checked) -> {
+                    prefs.edit().putBoolean(BeamEngine.KEY_USE_DEFAULT, checked).apply();
+                    if (checked && BeamEngine.getDefaultPackage(this) == null) {
+                        List<BeamEngine.ShareTarget> targets = BeamEngine.queryShareTargets(this);
+                        if (!targets.isEmpty()) {
+                            BeamEngine.ShareTarget first = targets.get(0);
+                            saveDefaultTarget(first.packageName, first.label);
+                        }
+                    }
+                    refreshDefaultAppUi();
+                    if (lastPrepared != null && !busy) renderResults(lastPrepared);
+                });
+        defaultSubtitle = (TextView) ((LinearLayout) toggleRow.getChildAt(0)).getChildAt(1);
+        defaultToggle = (Switch) toggleRow.getChildAt(1);
         screen.addView(toggleRow);
 
-        // Selected app picker row (shown only when toggle is ON)
+        // Selected app picker row
         defaultAppRow = new LinearLayout(this);
         defaultAppRow.setOrientation(LinearLayout.HORIZONTAL);
         defaultAppRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -413,6 +349,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams appRowLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         appRowLp.topMargin = dp(10);
+        appRowLp.bottomMargin = dp(12);
         defaultAppRow.setLayoutParams(appRowLp);
         defaultAppRow.setOnClickListener(v -> showDefaultAppPicker());
 
@@ -439,15 +376,24 @@ public final class MainActivity extends Activity {
         defaultAppRow.addView(chevron);
         screen.addView(defaultAppRow);
 
+        // Auto-beam copied links preference row
+        LinearLayout clipRow = makeSwitchRow(
+                "Auto-beam copied links",
+                "Starts preparing automatically when you open ClipBeam with a link on your clipboard",
+                autoClipboardEnabled(),
+                (btn, checked) -> prefs.edit().putBoolean(KEY_AUTO_CLIPBOARD, checked).apply());
+        clipboardToggle = (Switch) clipRow.getChildAt(1);
+        screen.addView(clipRow);
+
         // Quiet privacy footnote
         TextView footnote = new TextView(this);
-        footnote.setText("Clips are temporary and deleted automatically right after sharing. Nothing is saved to Downloads or Gallery.");
+        footnote.setText("Tip: Share from any app—or highlight any link and tap ClipBeam—for instant handoff. Temporary files are deleted right after sharing.");
         footnote.setTextSize(12);
         footnote.setLineSpacing(dp(2), 1f);
         footnote.setTextColor(INK_MUTED);
         LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        footLp.topMargin = dp(20);
+        footLp.topMargin = dp(18);
         footnote.setLayoutParams(footLp);
         screen.addView(footnote);
 
@@ -462,6 +408,7 @@ public final class MainActivity extends Activity {
         } else if (earlyInvalidShare) {
             showStatus("Share a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky, Pinterest, Facebook, Vimeo, Twitch, and more.");
         }
+        checkForUpdatesAsync();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -470,32 +417,140 @@ public final class MainActivity extends Activity {
         handleShareIntent(intent);
     }
 
-    private void initDefaultAppPrefs() {
-        if (prefs.contains(KEY_USE_DEFAULT)) return;
-        List<ShareTarget> targets = queryShareTargets();
-        ShareTarget wa = null;
-        for (ShareTarget t : targets) {
-            if ("com.whatsapp".equals(t.packageName) || "com.whatsapp.w4b".equals(t.packageName)) {
-                wa = t;
-                break;
-            }
-        }
-        if (wa != null) {
-            prefs.edit()
-                    .putBoolean(KEY_USE_DEFAULT, true)
-                    .putString(KEY_DEFAULT_PKG, wa.packageName)
-                    .putString(KEY_DEFAULT_LABEL, wa.label)
-                    .apply();
-        } else {
-            prefs.edit().putBoolean(KEY_USE_DEFAULT, false).apply();
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && !busy && autoClipboardEnabled()) {
+            maybeAutoBeamClipboard();
         }
     }
 
-    private boolean useDefaultApp() { return prefs.getBoolean(KEY_USE_DEFAULT, false); }
-    private String selectedFormat() { return FastExtractor.normalizeFormat(prefs.getString(KEY_FORMAT, "auto")); }
+    private static boolean isIncomingShareIntent(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        return Intent.ACTION_SEND.equals(action) || Intent.ACTION_PROCESS_TEXT.equals(action);
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (!isIncomingShareIntent(intent)) return;
+        String shared = BeamEngine.extractLinkFromIntent(intent);
+        if (shared != null) {
+            url.setText(shared);
+            lastAutoClipboardUrl = shared;
+            prepare(shared, true);
+        } else {
+            showStatus("Share a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky, Pinterest, Facebook, Vimeo, Twitch, and more.");
+        }
+    }
+
+    private boolean autoClipboardEnabled() {
+        return prefs.getBoolean(KEY_AUTO_CLIPBOARD, true);
+    }
+
+    private String readSupportedClipboardUrl() {
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        if (cm == null || !cm.hasPrimaryClip()) return null;
+        ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return null;
+        CharSequence text = clip.getItemAt(0).coerceToText(this);
+        return PostLink.canonicalize(text);
+    }
+
+    private void maybeAutoBeamClipboard() {
+        String copied = readSupportedClipboardUrl();
+        if (copied == null || copied.equals(lastAutoClipboardUrl)) return;
+        lastAutoClipboardUrl = copied;
+        url.setText(copied);
+        prepare(copied, false);
+    }
+
+    private void pasteAndPrepare() {
+        if (busy) return;
+        String copied = readSupportedClipboardUrl();
+        if (copied != null) {
+            lastAutoClipboardUrl = copied;
+            url.setText(copied);
+            prepare(copied, false);
+            return;
+        }
+        ClipboardManager cm = getSystemService(ClipboardManager.class);
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+            CharSequence raw = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+            if (!TextUtils.isEmpty(raw)) {
+                url.setText(raw);
+                showStatus("No supported public media link found in clipboard.");
+                return;
+            }
+        }
+        Toast.makeText(this, "Clipboard is empty.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void checkForUpdatesAsync() {
+        final android.content.Context appCtx = getApplicationContext();
+        BeamEngine.NET.execute(() -> {
+            BeamEngine.UpdateInfo info = BeamEngine.checkLatestRelease(appCtx);
+            if (info == null) return;
+            runOnUiThread(() -> {
+                if (gone) return;
+                updateBannerText.setText("Update " + info.tag + " available");
+                updateBanner.setOnClickListener(v -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)));
+                    } catch (ActivityNotFoundException ignored) {}
+                });
+                updateBanner.setVisibility(View.VISIBLE);
+            });
+        });
+    }
+
+    private LinearLayout makeSwitchRow(
+            String titleText,
+            String subtitleText,
+            boolean initialChecked,
+            android.widget.CompoundButton.OnCheckedChangeListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(6), dp(2), dp(6));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        textLp.rightMargin = dp(16);
+        textCol.setLayoutParams(textLp);
+
+        TextView t = new TextView(this);
+        t.setText(titleText);
+        t.setTextSize(15);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(INK_PRIMARY);
+        textCol.addView(t);
+
+        TextView sub = new TextView(this);
+        if (subtitleText != null) sub.setText(subtitleText);
+        sub.setTextSize(13);
+        sub.setTextColor(INK_SECONDARY);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(2);
+        sub.setLayoutParams(subLp);
+        textCol.addView(sub);
+        row.addView(textCol);
+
+        Switch sw = new Switch(this);
+        sw.setThumbTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{ACCENT_ON, Color.parseColor("#D4D4D8")}));
+        sw.setTrackTintList(new ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                new int[]{ACCENT_TRACK, Color.parseColor("#3F3F46")}));
+        sw.setChecked(initialChecked);
+        sw.setOnCheckedChangeListener(listener);
+        row.addView(sw);
+        return row;
+    }
 
     private void refreshFormatChips() {
-        String active = selectedFormat();
+        String active = BeamEngine.selectedFormat(this);
         for (Map.Entry<String, TextView> e : formatChips.entrySet()) {
             boolean isOn = e.getKey().equals(active);
             TextView tv = e.getValue();
@@ -503,21 +558,16 @@ public final class MainActivity extends Activity {
             tv.setBackground(makePill(isOn ? CTA_BG : SURFACE_LOW, 18));
         }
     }
-    private String getDefaultPackage() { return prefs.getString(KEY_DEFAULT_PKG, null); }
-    private String getDefaultLabel() {
-        String label = prefs.getString(KEY_DEFAULT_LABEL, null);
-        String pkg = getDefaultPackage();
-        return (pkg != null && TextUtils.isEmpty(label)) ? pkg : label;
-    }
 
     private void saveDefaultTarget(String packageName, String label) {
-        prefs.edit().putString(KEY_DEFAULT_PKG, packageName).putString(KEY_DEFAULT_LABEL, label).apply();
+        prefs.edit().putString(BeamEngine.KEY_DEFAULT_PKG, packageName)
+                .putString(BeamEngine.KEY_DEFAULT_LABEL, label).apply();
     }
 
     private void refreshDefaultAppUi() {
-        boolean enabled = useDefaultApp();
-        String pkg = getDefaultPackage();
-        String label = getDefaultLabel();
+        boolean enabled = BeamEngine.useDefaultApp(this);
+        String pkg = BeamEngine.getDefaultPackage(this);
+        String label = BeamEngine.getDefaultLabel(this);
         if (enabled && pkg != null) {
             defaultSubtitle.setText("Opens " + label + " directly");
             defaultAppRow.setVisibility(View.VISIBLE);
@@ -539,44 +589,13 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private List<ShareTarget> queryShareTargets() {
-        PackageManager pm = getPackageManager();
-        Intent probe = new Intent(Intent.ACTION_SEND).setType("video/mp4");
-        List<ResolveInfo> resolved = pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY);
-        Map<String, ShareTarget> byPkg = new LinkedHashMap<>();
-        for (ResolveInfo info : resolved) {
-            if (info.activityInfo == null) continue;
-            String pkg = info.activityInfo.packageName;
-            if (getPackageName().equals(pkg) || byPkg.containsKey(pkg)) continue;
-            CharSequence rawLabel = info.loadLabel(pm);
-            String label = rawLabel != null ? rawLabel.toString() : pkg;
-            Drawable icon = null;
-            try { icon = pm.getApplicationIcon(pkg); } catch (PackageManager.NameNotFoundException ignored) {}
-            byPkg.put(pkg, new ShareTarget(pkg, label, icon));
-        }
-        List<ShareTarget> list = new ArrayList<>(byPkg.values());
-        list.sort((a, b) -> {
-            int pa = priority(a.packageName), pb = priority(b.packageName);
-            if (pa != pb) return Integer.compare(pa, pb);
-            return a.label.compareToIgnoreCase(b.label);
-        });
-        return list;
-    }
-
-    private static int priority(String pkg) {
-        if ("com.whatsapp".equals(pkg)) return 0;
-        if ("com.whatsapp.w4b".equals(pkg)) return 1;
-        if ("org.telegram.messenger".equals(pkg)) return 2;
-        return 10;
-    }
-
     private void showDefaultAppPicker() {
-        List<ShareTarget> targets = queryShareTargets();
+        List<BeamEngine.ShareTarget> targets = BeamEngine.queryShareTargets(this);
         if (targets.isEmpty()) {
-            Toast.makeText(this, "No compatible video share apps found.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "No compatible media share apps found.", Toast.LENGTH_SHORT).show();
             return;
         }
-        String currentPkg = getDefaultPackage();
+        String currentPkg = BeamEngine.getDefaultPackage(this);
         String[] labels = new String[targets.size()];
         int checked = -1;
         for (int i = 0; i < targets.size(); i++) {
@@ -586,7 +605,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Default share app")
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    ShareTarget picked = targets.get(which);
+                    BeamEngine.ShareTarget picked = targets.get(which);
                     saveDefaultTarget(picked.packageName, picked.label);
                     refreshDefaultAppUi();
                     if (lastPrepared != null && !busy) renderResults(lastPrepared);
@@ -596,20 +615,10 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
-    private void handleShareIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
-        String canonical = PostLink.canonicalize(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
-        if (canonical != null) {
-            url.setText(canonical);
-            prepare(canonical, true);
-        } else {
-            showStatus("Share a public link from YouTube, X, TikTok, Instagram, Reddit, Bluesky, Pinterest, Facebook, Vimeo, Twitch, and more.");
-        }
-    }
-
     private void enterBusyUi(String message) {
         busy = true;
         if (url != null) url.setEnabled(false);
+        if (pastePill != null) pastePill.setEnabled(false);
         if (prepare != null) prepare.setEnabled(false);
         if (results != null) results.removeAllViews();
         if (progress != null) {
@@ -629,82 +638,39 @@ public final class MainActivity extends Activity {
         final long startNs = System.nanoTime();
         long jobId = JOB_SEQ.incrementAndGet();
         activeJobId = jobId;
+        activeCancel.set(true);
+        final AtomicBoolean cancelToken = new AtomicBoolean(false);
+        activeCancel = cancelToken;
         autoSendOnReady = autoSend;
         lastPrepared = null;
-        final String requestedFormat = selectedFormat();
+        sharedActiveBatch = false;
+        final String requestedFormat = BeamEngine.selectedFormat(this);
+        final android.content.Context appCtx = getApplicationContext();
 
         enterBusyUi("Preparing media…");
-        NET.execute(() -> download(post, requestedFormat, jobId, startNs));
+        BeamEngine.NET.execute(() -> runPreparationJob(appCtx, post, requestedFormat, jobId, startNs, cancelToken));
     }
 
-    private void prewarmCdn(String canonicalPost) {
+    private void runPreparationJob(
+            android.content.Context appCtx,
+            String post,
+            String requestedFormat,
+            long jobId,
+            long startNs,
+            AtomicBoolean cancelToken) {
         try {
-            String platform = PostLink.platformForCanonical(URI.create(canonicalPost));
-            if (platform == null) return;
-            switch (platform) {
-                case "x":
-                    NET.execute(() -> ClipSource.prewarm("https://video.twimg.com/"));
-                    break;
-                case "reddit":
-                    NET.execute(() -> ClipSource.prewarm("https://v.redd.it/"));
-                    break;
-                case "pinterest":
-                    NET.execute(() -> ClipSource.prewarm("https://v1.pinimg.com/"));
-                    break;
-                case "youtube":
-                    NET.execute(() -> ClipSource.prewarm("https://www.youtube.com/"));
-                    break;
-                case "bluesky":
-                    NET.execute(() -> ClipSource.prewarm("https://public.api.bsky.app/"));
-                    break;
-                case "vimeo":
-                    NET.execute(() -> ClipSource.prewarm("https://player.vimeo.com/"));
-                    break;
-                default:
-                    break;
-            }
-        } catch (IllegalArgumentException ignored) {
-        }
-    }
-
-    private void download(String post, String requestedFormat, long jobId, long startNs) {
-        File batch = new File(cache, "tmp-" + UUID.randomUUID());
-        activeBatchDir = batch;
-        // Wipe any older temporary clips in the background so storage never accumulates.
-        final File cacheDir = cache;
-        CLEANUP.execute(() -> deleteAllExcept(cacheDir, batch));
-        try {
-            prewarmCdn(post);
-            URI link = ClipSource.resolve(URI.create(post));
-            String host = link.getHost();
-            boolean reddit = "www.reddit.com".equals(host) || "v.redd.it".equals(host);
-            URI redditManifest = reddit ? ClipSource.redditManifest(link) : null;
-            if (!batch.mkdirs()) throw new IOException("Could not create cache directory");
-
-            // Fast native Java path first (zero Python / yt-dlp startup).
-            ShareReady[] prepared = tryFastPath(link, redditManifest, requestedFormat, batch, jobId);
-            String mode = "fast";
-
-            // Automatic fallback to bundled yt-dlp if native extraction did not succeed.
-            if (prepared == null || prepared.length == 0) {
-                mode = "ytdlp";
-                cleanDirectory(batch);
-                updateStatusAsync(jobId, "Preparing media…", -1);
-                prepared = runYtDlpFallback(link, reddit, redditManifest, requestedFormat, batch);
-            }
-
-            if (gone || activeJobId != jobId) {
-                erase(batch);
-                return;
-            }
-
-            batch.setLastModified(System.currentTimeMillis());
-            Log.i(TAG, String.format(Locale.ROOT, "TIMING mode=%s host=%s fmt=%s clips=%d total=%.0fms",
-                    mode, host, requestedFormat, prepared.length, msSince(startNs)));
-            deliverIfActive(jobId, prepared, batch);
+            BeamEngine.PreparedResult res = BeamEngine.prepareMedia(
+                    appCtx, post, requestedFormat, startNs, cancelToken,
+                    (msg, pct) -> updateStatusAsync(jobId, msg, pct));
+            activeBatchDir = res.batchDir;
+            runOnUiThread(() -> {
+                if (!gone && activeJobId == jobId) {
+                    display(res.clips, autoSendOnReady);
+                } else {
+                    BeamEngine.CLEANUP.execute(() -> BeamEngine.erase(res.batchDir));
+                }
+            });
         } catch (Exception | LinkageError error) {
-            Log.w(TAG, "Media preparation failed (" + error.getClass().getSimpleName() + ": " + error.getMessage() + ")");
-            erase(batch);
             runOnUiThread(() -> {
                 if (!gone && activeJobId == jobId) {
                     idle();
@@ -712,130 +678,6 @@ public final class MainActivity extends Activity {
                 }
             });
         }
-    }
-
-    private ShareReady[] tryFastPath(URI link, URI redditManifest, String requestedFormat, File batch, long jobId) {
-        try {
-            long tExtractStart = System.nanoTime();
-            List<FastExtractor.MediaItem> items = FastExtractor.extract(link, redditManifest, requestedFormat);
-            long tExtractEnd = System.nanoTime();
-            if (items.isEmpty()) {
-                Log.i(TAG, String.format(Locale.ROOT, "FastExtractor returned empty for %s (%.0fms), falling back",
-                        link.getHost(), (tExtractEnd - tExtractStart) / 1e6));
-                return null;
-            }
-            if (gone || activeJobId != jobId) return null;
-
-            long tDlStart = System.nanoTime();
-            List<FastDownloader.DownloadedClip> downloaded = FastDownloader.downloadAll(
-                    items, batch, MAX_BYTES, NET, (dl, total) -> {
-                        int pct = (total > 0) ? (int) Math.min(99, (dl * 100L) / total) : -1;
-                        String msg = pct >= 0 ? ("Downloading… " + pct + "%") : "Downloading…";
-                        updateStatusAsync(jobId, msg, pct);
-                    });
-            long tDlEnd = System.nanoTime();
-            if (downloaded.isEmpty()) return null;
-
-            long tNormStart = System.nanoTime();
-            List<ShareReady> ready = new ArrayList<>(downloaded.size());
-            for (FastDownloader.DownloadedClip clip : downloaded) {
-                ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(
-                        clip.video, clip.audio, clip.kind, clip.mimeType, clip.ext, requestedFormat, MAX_BYTES);
-                if (norm != null) {
-                    ready.add(new ShareReady(norm.file, norm.file, null, norm.meta, norm.kind, norm.mimeType, norm.ext));
-                }
-            }
-            long tNormEnd = System.nanoTime();
-            Log.i(TAG, String.format(Locale.ROOT,
-                    "TIMING fast breakdown: extract=%.0fms download=%.0fms normalize=%.0fms",
-                    (tExtractEnd - tExtractStart) / 1e6,
-                    (tDlEnd - tDlStart) / 1e6,
-                    (tNormEnd - tNormStart) / 1e6));
-            return ready.isEmpty() ? null : ready.toArray(new ShareReady[0]);
-        } catch (Exception error) {
-            Log.i(TAG, "Fast path fallback (" + error.getClass().getSimpleName() + ": " + error.getMessage() + ")");
-            return null;
-        }
-    }
-
-    private ShareReady[] runYtDlpFallback(
-            URI link,
-            boolean reddit,
-            URI redditManifest,
-            String requestedFormat,
-            File batch) throws Exception {
-        URI source = (reddit && redditManifest != null) ? redditManifest : link;
-        String host = link.getHost();
-        String platform = PostLink.platformForCanonical(link);
-        YoutubeDL engine = YoutubeDL.getInstance();
-        engine.init(getApplicationContext());
-        YoutubeDLRequest request = new YoutubeDLRequest(source.toString());
-        request.addOption("--ignore-config");
-        request.addOption("--no-js-runtimes");
-        request.addOption("--fixup", "never");
-        request.addOption("--no-cache-dir");
-        request.addOption("--no-part");
-        request.addOption("--no-warnings");
-        request.addOption("--concurrent-fragments", "4");
-        request.addOption("--socket-timeout", "15");
-        request.addOption("--retries", "1");
-        request.addOption("--fragment-retries", "1");
-        request.addOption("--max-downloads", "4");
-        request.addOption("--max-filesize", "64M");
-        request.addOption("--match-filter", "!is_live");
-
-        String format;
-        boolean needsSeparateAudio = reddit || "youtube".equals(platform);
-        if ("audio".equals(requestedFormat) || "soundcloud".equals(platform)) {
-            format = AUDIO_FORMAT;
-        } else if ("webm".equals(requestedFormat)) {
-            format = WEBM_FORMAT;
-        } else if ("hd".equals(requestedFormat)) {
-            format = "x.com".equals(host) ? HD_FORMAT : HD_FORMAT + VIDEO_ONLY_HD_FORMAT;
-            if (needsSeparateAudio) format += SEPARATE_AUDIO_FORMAT;
-        } else {
-            format = "x.com".equals(host) ? MP4_FORMAT : MP4_FORMAT + VIDEO_ONLY_FORMAT;
-            if (needsSeparateAudio) format += SEPARATE_AUDIO_FORMAT;
-        }
-        request.addOption("-f", format);
-        String filename = needsSeparateAudio ? "clip-01.%(ext)s" : "clip-%(autonumber)02d.%(ext)s";
-        request.addOption("-o", new File(batch, filename).getAbsolutePath());
-        try {
-            engine.execute(request, null, null);
-        } catch (Exception error) {
-            if (clips(batch).length == 0) throw error;
-        }
-        File[] files = clips(batch);
-        if (files.length == 0) throw new IOException("No compatible media found");
-        File sepAudioM4a = new File(batch, "clip-01.m4a");
-        boolean hasPairedAudio = needsSeparateAudio && sepAudioM4a.isFile() && files.length > 1
-                && !"audio".equals(requestedFormat);
-        List<ShareReady> out = new ArrayList<>();
-        for (File file : files) {
-            if (hasPairedAudio && file.equals(sepAudioM4a)) continue;
-            File pairedAudio = (hasPairedAudio && file.getName().equals("clip-01.mp4")) ? sepAudioM4a : null;
-            String[] inferred = FastExtractor.mimeAndExtForUrl(file.getName(), "video");
-            ShareMp4.NormalizedClip norm = ShareMp4.normalizeWithMeta(
-                    file, pairedAudio, inferred[0], inferred[1], inferred[2], requestedFormat, MAX_BYTES);
-            if (norm != null) {
-                out.add(new ShareReady(norm.file, norm.file, null, norm.meta, norm.kind, norm.mimeType, norm.ext));
-            } else {
-                String meta = ShareMp4.formatMetaWithTag(0, 0, 0, file.length(), inferred[2]);
-                out.add(new ShareReady(file, file, null, meta, inferred[0], inferred[1], inferred[2]));
-            }
-        }
-        if (out.isEmpty()) throw new IOException("No compatible media found");
-        return out.toArray(new ShareReady[0]);
-    }
-
-    private void deliverIfActive(long jobId, ShareReady[] prepared, File batch) {
-        runOnUiThread(() -> {
-            if (!gone && activeJobId == jobId) {
-                display(prepared, autoSendOnReady);
-            } else {
-                CLEANUP.execute(() -> erase(batch));
-            }
-        });
     }
 
     private void updateStatusAsync(long jobId, String msg, int percent) {
@@ -853,70 +695,10 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** Schedules automatic deletion of the shared temp batch after giving the target app time to ingest it. */
-    private void schedulePostShareCleanup(File sharedFile) {
-        final File batchDir = sharedFile != null ? sharedFile.getParentFile() : activeBatchDir;
-        if (batchDir == null) return;
-        ScheduledFuture<?> prev = pendingCleanup;
-        if (prev != null) prev.cancel(false);
-        pendingCleanup = CLEANUP.schedule(() -> {
-            erase(batchDir);
-            if (batchDir.equals(activeBatchDir)) {
-                activeBatchDir = null;
-            }
-            Log.i(TAG, "Cleaned temporary clip after sharing: " + batchDir.getName());
-        }, POST_SHARE_CLEANUP_MS, TimeUnit.MILLISECONDS);
-    }
-
-    private static double msSince(long startNs) {
-        return (System.nanoTime() - startNs) / 1_000_000.0;
-    }
-
-    private static Bitmap extractThumb(File file, String kind) {
-        if (file == null || !file.isFile()) return null;
-        if ("image".equals(kind)) {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
-            BitmapFactory.Options decode = new BitmapFactory.Options();
-            decode.inSampleSize = maxDim > 256 ? Math.max(1, maxDim / 256) : 1;
-            return BitmapFactory.decodeFile(file.getAbsolutePath(), decode);
-        }
-        MediaMetadataRetriever mmr = new MediaMetadataRetriever();
-        try {
-            mmr.setDataSource(file.getAbsolutePath());
-            if ("audio".equals(kind)) {
-                byte[] art = mmr.getEmbeddedPicture();
-                return art != null ? BitmapFactory.decodeByteArray(art, 0, art.length) : null;
-            }
-            return mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-        } catch (RuntimeException ignored) {
-            return null;
-        } finally {
-            try { mmr.release(); } catch (IOException ignored) {}
-        }
-    }
-
-    private static File[] clips(File batch) {
-        File[] files = batch.listFiles(file -> file.isFile()
-                && file.getName().matches("clip-[0-9]+\\.(?:mp4|webm|mov|m4a|mp3|ogg|opus|wav|gif|jpe?g|png|webp|avif)")
-                && file.length() > 0 && file.length() <= MAX_BYTES);
-        if (files == null) return new File[0];
-        Arrays.sort(files, Comparator.comparing(File::getName));
-        return files;
-    }
-
-    private static void cleanDirectory(File dir) {
-        File[] children = dir.listFiles();
-        if (children != null) {
-            for (File c : children) erase(c);
-        }
-    }
-
     private void idle() {
         busy = false;
         if (url != null) url.setEnabled(true);
+        if (pastePill != null) pastePill.setEnabled(true);
         if (prepare != null) prepare.setEnabled(true);
         if (progress != null) progress.setVisibility(View.GONE);
     }
@@ -927,15 +709,12 @@ public final class MainActivity extends Activity {
         status.setVisibility(TextUtils.isEmpty(msg) ? View.GONE : View.VISIBLE);
     }
 
-    private void display(ShareReady[] files, boolean shouldAutoSend) {
+    private void display(BeamEngine.ShareReady[] files, boolean shouldAutoSend) {
         autoSendOnReady = false;
         lastPrepared = files;
 
-        // Launch the receiving app / share sheet FIRST before building result card views
-        // or decoding thumbnails so zero milliseconds are wasted on the critical path.
-        if (shouldAutoSend && files.length == 1 && files[0].video != null) {
-            copyIfClipboardSupported(files[0].video, files[0].mimeType);
-            share(files[0].video, files[0].mimeType);
+        if (shouldAutoSend && files.length > 0) {
+            sharedActiveBatch = BeamEngine.shareAll(this, files);
         }
 
         idle();
@@ -943,13 +722,31 @@ public final class MainActivity extends Activity {
         renderResults(files);
     }
 
-    private void renderResults(ShareReady[] files) {
+    private void renderResults(BeamEngine.ShareReady[] files) {
         results.removeAllViews();
-        String actionTarget = (useDefaultApp() && getDefaultLabel() != null)
-                ? "Send to " + getDefaultLabel() : "Share video";
+
+        // One-tap multi-item send button for carousels / galleries (2-4 items)
+        if (files.length > 1) {
+            String allLabel = (BeamEngine.useDefaultApp(this) && BeamEngine.getDefaultLabel(this) != null)
+                    ? "Send all " + files.length + " to " + BeamEngine.getDefaultLabel(this)
+                    : "Share all " + files.length + " items";
+            Button allBtn = makePrimaryPill(allLabel);
+            LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            allLp.bottomMargin = dp(14);
+            allBtn.setLayoutParams(allLp);
+            allBtn.setOnClickListener(v -> {
+                if (!BeamEngine.shareAll(this, files)) {
+                    showStatus("This temporary media was already cleaned up. Prepare it again.");
+                } else {
+                    sharedActiveBatch = true;
+                }
+            });
+            results.addView(allBtn);
+        }
 
         for (int i = 0; i < files.length; i++) {
-            final ShareReady clip = files[i];
+            final BeamEngine.ShareReady clip = files[i];
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(14), dp(14), dp(14), dp(14));
@@ -959,7 +756,6 @@ public final class MainActivity extends Activity {
             cardLp.bottomMargin = dp(12);
             card.setLayoutParams(cardLp);
 
-            // Preview row with lazy-loaded frame thumbnail + metadata
             LinearLayout metaRow = new LinearLayout(this);
             metaRow.setOrientation(LinearLayout.HORIZONTAL);
             metaRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -985,8 +781,8 @@ public final class MainActivity extends Activity {
             } else {
                 final File thumbTarget = clip.video != null ? clip.video : clip.original;
                 final String thumbKind = clip.kind;
-                THUMB.execute(() -> {
-                    Bitmap bmp = extractThumb(thumbTarget, thumbKind);
+                BeamEngine.THUMB.execute(() -> {
+                    Bitmap bmp = BeamEngine.extractThumb(thumbTarget, thumbKind);
                     if (bmp != null) {
                         clip.thumb = bmp;
                         runOnUiThread(() -> {
@@ -1000,7 +796,7 @@ public final class MainActivity extends Activity {
             LinearLayout infoCol = new LinearLayout(this);
             infoCol.setOrientation(LinearLayout.VERTICAL);
             TextView readyTitle = new TextView(this);
-            readyTitle.setText(files.length == 1 ? "Ready to send" : "Clip " + (i + 1));
+            readyTitle.setText(files.length == 1 ? "Ready to send" : "Item " + (i + 1));
             readyTitle.setTextSize(15);
             readyTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             readyTitle.setTextColor(INK_PRIMARY);
@@ -1015,11 +811,17 @@ public final class MainActivity extends Activity {
             card.addView(metaRow);
 
             if (clip.video != null) {
-                String btnLabel = (useDefaultApp() && getDefaultLabel() != null)
-                        ? "Send " + clip.ext.toUpperCase(Locale.ROOT) + " to " + getDefaultLabel()
+                String btnLabel = (BeamEngine.useDefaultApp(this) && BeamEngine.getDefaultLabel(this) != null)
+                        ? "Send " + clip.ext.toUpperCase(Locale.ROOT) + " to " + BeamEngine.getDefaultLabel(this)
                         : "Share " + clip.ext.toUpperCase(Locale.ROOT);
                 Button shareBtn = makePrimaryPill(btnLabel);
-                shareBtn.setOnClickListener(v -> share(clip.video, clip.mimeType));
+                shareBtn.setOnClickListener(v -> {
+                    if (!BeamEngine.shareSingle(this, clip.video, clip.mimeType)) {
+                        showStatus("This temporary media was already cleaned up. Prepare it again.");
+                    } else {
+                        sharedActiveBatch = true;
+                    }
+                });
                 card.addView(shareBtn);
             }
 
@@ -1036,57 +838,10 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean copyIfClipboardSupported(File file, String mimeType) {
-        if (file == null || !file.isFile() || !isClipboardSupportedMime(mimeType)) return false;
-        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-        if (clipboard == null) return false;
-        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".clips", file);
-        clipboard.setPrimaryClip(ClipData.newUri(getContentResolver(), "ClipBeam", uri));
-        return true;
-    }
-
-    private static boolean isClipboardSupportedMime(String mimeType) {
-        return "image/png".equals(mimeType)
-                || "image/jpeg".equals(mimeType)
-                || "image/gif".equals(mimeType)
-                || "image/webp".equals(mimeType);
-    }
-
-    private void share(File file, String mimeType) {
-        if (!file.isFile()) {
-            showStatus("This temporary media was already cleaned up. Prepare it again.");
-            return;
-        }
-        String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/mp4";
-        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".clips", file);
-        Intent send = new Intent(Intent.ACTION_SEND)
-                .setType(safeMime)
-                .putExtra(Intent.EXTRA_STREAM, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        send.setClipData(ClipData.newUri(getContentResolver(), "ClipBeam", uri));
-
-        schedulePostShareCleanup(file);
-
-        if (useDefaultApp()) {
-            String targetPkg = getDefaultPackage();
-            if (!TextUtils.isEmpty(targetPkg)) {
-                try {
-                    grantUriPermission(targetPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivity(new Intent(send).setPackage(targetPkg));
-                    overridePendingTransition(0, 0);
-                    return;
-                } catch (ActivityNotFoundException | SecurityException ignored) {
-                    // Fall back to system share sheet if unavailable.
-                }
-            }
-        }
-        startActivity(Intent.createChooser(send, "Share media"));
-    }
-
     private void stageForPicker(File file) {
         if (busy) return;
         if (file == null || !file.isFile()) {
-            showStatus("This temporary clip was already cleaned up. Prepare it again.");
+            showStatus("This temporary media was already cleaned up. Prepare it again.");
             return;
         }
         busy = true;
@@ -1094,7 +849,7 @@ public final class MainActivity extends Activity {
         progress.setIndeterminate(true);
         progress.setVisibility(View.VISIBLE);
         showStatus("Staging for document picker…");
-        CLEANUP.execute(() -> {
+        BeamEngine.CLEANUP.execute(() -> {
             try {
                 File staged = ClipDocuments.stage(getApplicationContext(), file);
                 runOnUiThread(() -> {
@@ -1111,7 +866,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (gone) return;
                     idle();
-                    showStatus("Couldn’t stage the document. Prepare the clip again.");
+                    showStatus("Couldn’t stage the document. Prepare the media again.");
                 });
             }
         });
@@ -1156,40 +911,14 @@ public final class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private static void pruneExcept(File cacheDir, File keep) {
-        File[] batches = cacheDir.listFiles();
-        if (batches == null) return;
-        long expireBefore = System.currentTimeMillis() - MAX_AGE;
-        for (File file : batches) {
-            if (keep != null && keep.equals(file)) continue;
-            if (file.lastModified() < expireBefore) erase(file);
-        }
-    }
-
-    private static void deleteAllExcept(File cacheDir, File keep) {
-        File[] batches = cacheDir.listFiles();
-        if (batches == null) return;
-        for (File file : batches) {
-            if (keep != null && keep.equals(file)) continue;
-            erase(file);
-        }
-    }
-
-    private static void erase(File file) {
-        if (file == null || !file.exists()) return;
-        File[] children = file.listFiles();
-        if (children != null) for (File child : children) erase(child);
-        file.delete();
-    }
-
     @Override protected void onDestroy() {
         gone = true;
+        activeCancel.set(true);
         mainHandler.removeCallbacksAndMessages(null);
-        // If user closed ClipBeam without sharing, delete any unshared temp batch immediately.
-        if (isFinishing() && pendingCleanup == null && activeBatchDir != null) {
+        if (isFinishing() && !sharedActiveBatch && activeBatchDir != null) {
             final File dir = activeBatchDir;
             activeBatchDir = null;
-            CLEANUP.execute(() -> erase(dir));
+            BeamEngine.CLEANUP.execute(() -> BeamEngine.erase(dir));
         }
         super.onDestroy();
     }
