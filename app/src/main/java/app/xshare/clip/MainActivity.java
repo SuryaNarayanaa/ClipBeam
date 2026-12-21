@@ -643,6 +643,7 @@ public final class MainActivity extends Activity {
         activeCancel = cancelToken;
         autoSendOnReady = autoSend;
         lastPrepared = null;
+        activeBatchDir = null;
         sharedActiveBatch = false;
         final String requestedFormat = BeamEngine.selectedFormat(this);
         final android.content.Context appCtx = getApplicationContext();
@@ -662,9 +663,9 @@ public final class MainActivity extends Activity {
             BeamEngine.PreparedResult res = BeamEngine.prepareMedia(
                     appCtx, post, requestedFormat, startNs, cancelToken,
                     (msg, pct) -> updateStatusAsync(jobId, msg, pct));
-            activeBatchDir = res.batchDir;
             runOnUiThread(() -> {
                 if (!gone && activeJobId == jobId) {
+                    activeBatchDir = res.batchDir;
                     display(res.clips, autoSendOnReady);
                 } else {
                     BeamEngine.CLEANUP.execute(() -> BeamEngine.erase(res.batchDir));
@@ -674,7 +675,9 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (!gone && activeJobId == jobId) {
                     idle();
-                    showStatus("Couldn’t prepare this media. Try a public post or a different link to the same post.");
+                    showStatus("x".equals(PostLink.platformForCanonical(java.net.URI.create(post)))
+                            ? "Couldn’t prepare this X post. It may be deleted, protected, unavailable, or too long for one image."
+                            : "Couldn’t prepare this media. Try a public post or a different link to the same post.");
                 }
             });
         }

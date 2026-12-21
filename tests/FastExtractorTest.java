@@ -11,6 +11,7 @@ public final class FastExtractorTest {
     public static void main(String[] args) {
         testMiniJson();
         testX();
+        testXText();
         testReddit();
         testPinterest();
         testInstagram();
@@ -77,6 +78,44 @@ public final class FastExtractorTest {
                 + "{\"bitrate\":1000,\"content_type\":\"video/mp4\",\"url\":\"https://evil.example/v.mp4\"}"
                 + "]}}]}";
         check(0, FastExtractor.parseXJson(evilJson).size());
+    }
+
+    private static void testXText() {
+        String post = """
+                {"__typename":"Tweet","id_str":"123","text":"Hello 🌍\\nمرحبا\\n東京",
+                 "user":{"name":"Zoë","screen_name":"zoe"},
+                 "created_at":"2025-01-01T14:15:00.000Z",
+                 "card":{"thumbnail":{"media_url_https":"https://example.com/preview.jpg"}}}
+                """.trim();
+        FastExtractor.XPost result = FastExtractor.parseXPost(post, "123", "audio");
+        check(0, result.media().size());
+        check("Hello 🌍\nمرحبا\n東京", result.card().body());
+        check("Zoë", result.card().name());
+        check("zoe", result.card().handle());
+        check("2025-01-01T14:15:00.000Z", result.card().timestamp());
+
+        String longBody = "👩🏽‍💻 café हिन्दी ".repeat(160);
+        String longPost = post.replace("Hello 🌍", longBody);
+        check(longBody + "\nمرحبا\n東京", FastExtractor.parseXPost(longPost, "123", "auto").card().body());
+        check(null, FastExtractor.parseXPost(post, "456", "auto").card());
+        check(null, FastExtractor.parseXPost("{}", "123", "auto").card());
+        check(null, FastExtractor.parseXPost(post.replace("Tweet", "TweetTombstone"), "123", "auto").card());
+        check(null, FastExtractor.parseXPost(post.replace("zoe", ""), "123", "auto").card());
+        check(null, FastExtractor.parseXPost(post.replace("\"name\"", "\"protected\":true,\"name\""), "123", "auto").card());
+
+        String prefix = post.substring(0, post.length() - 1) + ",";
+        for (String signal : List.of("\"errors\":[{}]", "\"truncated\":true", "\"photos\":[{}]",
+                "\"video\":{}", "\"entities\":{\"media\":[{}]}", "\"extended_entities\":{\"media\":[{}]}",
+                "\"mediaDetails\":{}", "\"mediaDetails\":[{\"type\":\"animated_gif\"}]",
+                "\"mediaDetails\":[{\"type\":\"photo\",\"media_url_https\":\"https://evil.example/p.png\"}]")) {
+            check(null, FastExtractor.parseXPost(prefix + signal + "}", "123", "auto").card());
+        }
+        String media = prefix + """
+                "mediaDetails":[{"type":"photo","media_url_https":"https://pbs.twimg.com/media/abc.png"}]}
+                """;
+        FastExtractor.XPost photo = FastExtractor.parseXPost(media, "123", "auto");
+        check(null, photo.card());
+        check("image/png", photo.media().get(0).mimeType);
     }
 
     private static void testReddit() {

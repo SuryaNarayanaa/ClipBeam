@@ -1,6 +1,7 @@
 plugins { id 'com.android.application' }
 def clipAbi = providers.gradleProperty('clipAbi').orNull
 android {
+    testOptions.unitTests.includeAndroidResources = true
     namespace 'app.xshare.clip'
     compileSdk 35
     androidResources { noCompress += ["m4a"] }
@@ -23,6 +24,8 @@ android {
     packaging { jniLibs { useLegacyPackaging = true; excludes += ["**/libqjs.so"] } }
 }
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
     implementation 'androidx.core:core:1.13.1'
     implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
 }

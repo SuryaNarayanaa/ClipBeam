@@ -343,10 +343,28 @@ final class BeamEngine {
             String requestedFormat,
             File batch,
             AtomicBoolean cancelled,
-            ProgressCallback progress) {
+            ProgressCallback progress) throws IOException {
+        long tExtractStart = System.nanoTime();
+        List<FastExtractor.MediaItem> items;
+        FastExtractor.XText card = null;
         try {
-            long tExtractStart = System.nanoTime();
-            List<FastExtractor.MediaItem> items = FastExtractor.extract(link, redditManifest, requestedFormat);
+            if ("x".equals(PostLink.platformForCanonical(link))) {
+                FastExtractor.XPost post = FastExtractor.extractX(link, requestedFormat);
+                items = post.media();
+                card = post.card();
+            } else {
+                items = FastExtractor.extract(link, redditManifest, requestedFormat);
+            }
+        } catch (Exception error) {
+            Log.i(TAG, "Extraction failed, trying media fallback", error);
+            return null;
+        }
+
+        // Rendering failures are terminal. There is no media for yt-dlp to retry.
+        if (cancelled.get()) return null;
+        if (card != null) return new ShareReady[]{XCard.render(card, batch)};
+
+        try {
             long tExtractEnd = System.nanoTime();
             if (items.isEmpty() || cancelled.get()) {
                 Log.i(TAG, String.format(Locale.ROOT, "FastExtractor returned empty for %s (%.0fms), falling back",
@@ -462,7 +480,7 @@ final class BeamEngine {
     static boolean shareSingle(Activity activity, File file, String mimeType) {
         if (file == null || !file.isFile()) return false;
         String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "video/mp4";
-        copyIfClipboardSupported(activity, file, safeMime);
+        if (!XCard.FILE_NAME.equals(file.getName())) copyIfClipboardSupported(activity, file, safeMime);
         Uri uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".clips", file);
         Intent send = new Intent(Intent.ACTION_SEND)
                 .setType(safeMime)
@@ -556,6 +574,14 @@ final class BeamEngine {
 
     static void schedulePostShareCleanup(File batchDir) {
         if (batchDir == null) return;
+        // Cards can be opened asynchronously, even after a second incoming share.
+        if (new File(batchDir, XCard.FILE_NAME).isFile()) {
+            batchDir.setLastModified(System.currentTimeMillis());
+            CLEANUP.schedule(() -> {
+                if (System.currentTimeMillis() - batchDir.lastModified() >= MAX_AGE) erase(batchDir);
+            }, MAX_AGE, TimeUnit.MILLISECONDS);
+            return;
+        }
         ScheduledFuture<?> prev = pendingCleanup;
         if (prev != null) prev.cancel(false);
         pendingCleanup = CLEANUP.schedule(() -> {
@@ -619,6 +645,8 @@ final class BeamEngine {
         if (batches == null) return;
         for (File file : batches) {
             if (keep != null && keep.equals(file)) continue;
+            if (new File(file, XCard.FILE_NAME).isFile()
+                    && System.currentTimeMillis() - file.lastModified() < MAX_AGE) continue;
             erase(file);
         }
     }
