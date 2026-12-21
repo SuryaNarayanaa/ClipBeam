@@ -103,7 +103,7 @@ final class FastExtractor {
         String platform = PostLink.platformForCanonical(canonicalLink);
         if (platform == null) return Collections.emptyList();
         switch (platform) {
-            case "x": return extractX(canonicalLink, fmt);
+            case "x": return extractX(canonicalLink, fmt).media();
             case "reddit": return extractReddit(canonicalLink, redditManifest, fmt);
             case "pinterest": return extractPinterest(canonicalLink, fmt);
             case "instagram": return extractInstagram(canonicalLink, fmt);
@@ -265,15 +265,22 @@ final class FastExtractor {
 
     // ---- X (Twitter) ----
 
-    private static List<MediaItem> extractX(URI link, String format) throws IOException {
+    record XText(String body, String name, String handle, String timestamp) {}
+
+    // Empty media alone is inconclusive. Only a verified post can supply a card.
+    record XPost(List<MediaItem> media, XText card) {
+        static final XPost UNKNOWN = new XPost(Collections.emptyList(), null);
+    }
+
+    static XPost extractX(URI link, String format) throws IOException {
         Matcher m = X_ID.matcher(link.getRawPath());
-        if (!m.matches()) return Collections.emptyList();
+        if (!m.matches()) return XPost.UNKNOWN;
         String id = m.group(1);
         String token = xSyndicationToken(id);
         URI endpoint = URI.create("https://cdn.syndication.twimg.com/tweet-result?id=" + id + "&lang=en&token=" + token);
         String json = fetchText(endpoint, null);
-        if (json == null || json.isEmpty()) return Collections.emptyList();
-        return parseXJson(json, format);
+        if (json == null || json.isEmpty()) return XPost.UNKNOWN;
+        return parseXPost(json, id, normalizeFormat(format));
     }
 
     static String xSyndicationToken(String tweetId) {
@@ -307,11 +314,50 @@ final class FastExtractor {
     }
 
     static List<MediaItem> parseXJson(String json, String format) {
-        Map<String, Object> root = MiniJson.asMap(MiniJson.parse(json));
-        if (root == null) return Collections.emptyList();
-        List<Object> details = MiniJson.asList(root.get("mediaDetails"));
-        if (details == null || details.isEmpty()) return Collections.emptyList();
+        return parseXPost(json, null, format).media();
+    }
 
+    static XPost parseXPost(String json, String id, String format) {
+        Map<String, Object> root = MiniJson.asMap(MiniJson.parse(json));
+        if (root == null) return XPost.UNKNOWN;
+        List<Object> details = MiniJson.asList(root.get("mediaDetails"));
+        if (details != null && !details.isEmpty()) return new XPost(xMedia(details, format), null);
+
+        Map<String, Object> user = MiniJson.asMap(root.get("user"));
+        if (id == null || !id.equals(root.get("id_str")) || user == null
+                || !"Tweet".equals(root.get("__typename"))
+                || Boolean.TRUE.equals(user.get("protected")) || Boolean.TRUE.equals(root.get("protected"))
+                || Boolean.TRUE.equals(root.get("truncated")) || Boolean.TRUE.equals(root.get("deleted"))
+                || root.containsKey("error") || root.containsKey("errors")
+                || root.containsKey("tombstone") || root.containsKey("unavailable")
+                || hasAttachments(root)) return XPost.UNKNOWN;
+
+        String body = MiniJson.asString(root.get("full_text"));
+        if (body == null) body = MiniJson.asString(root.get("text"));
+        String name = MiniJson.asString(user.get("name"));
+        String handle = MiniJson.asString(user.get("screen_name"));
+        if (body == null || body.trim().isEmpty() || name == null || name.trim().isEmpty()
+                || handle == null || !handle.matches("[A-Za-z0-9_]{1,15}")) return XPost.UNKNOWN;
+        return new XPost(Collections.emptyList(),
+                new XText(body, name, handle, MiniJson.asString(root.get("created_at"))));
+    }
+
+    // Check raw attachment signals before any URL filtering. A preview card's
+    // thumbnail belongs to the linked site, so don't search nested keys blindly.
+    private static boolean hasAttachments(Map<String, Object> post) {
+        for (String key : new String[]{"mediaDetails", "photos", "video", "media", "attachments",
+                "video_info", "animated_gif"}) {
+            Object value = post.get(key);
+            if (value != null && (!(value instanceof List<?>) || !((List<?>) value).isEmpty())) return true;
+        }
+        for (String key : new String[]{"entities", "extended_entities"}) {
+            Map<String, Object> entities = MiniJson.asMap(post.get(key));
+            if (entities != null && hasAttachments(entities)) return true;
+        }
+        return false;
+    }
+
+    private static List<MediaItem> xMedia(List<Object> details, String format) {
         List<MediaItem> items = new ArrayList<>();
         for (Object obj : details) {
             if (items.size() >= MAX_CLIPS) break;
